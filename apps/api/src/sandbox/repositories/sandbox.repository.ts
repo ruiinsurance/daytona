@@ -73,6 +73,11 @@ export class SandboxRepository extends BaseRepository<Sandbox> {
         .orderBy('job.createdAt', 'DESC').addOrderBy('job.id', 'DESC').take(101)
       if (lock) query.setLock('pessimistic_read')
       const jobs = await query.getMany()
+      if (await manager.getRepository(Job).exists({
+        where: { resourceId: sandboxId, resourceType: ResourceType.SANDBOX, completedAt: IsNull() },
+      })) {
+        throw new ConflictException('Historical workspace recovery has an incomplete lifecycle job')
+      }
       const sandbox = historicalWorkspaceRecoverySandbox({ sandboxId, organizationId, ownerRunnerId, expectedSnapshot, snapshot, jobs })
       const create = jobs.find(job => job.type === 'CREATE_SANDBOX' && job.status === 'COMPLETED')!
       return { sandbox, sourceCreateJobId: create.id }

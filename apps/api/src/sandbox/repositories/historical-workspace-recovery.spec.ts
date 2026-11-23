@@ -53,6 +53,68 @@ it('reconstructs only the exact same image/organization/owner and proven configu
   expect(result.authToken.length).toBeGreaterThanOrEqual(32)
 })
 
+it('uses the latest proven creation even when the bounded window contains many earlier creates', () => {
+  const input = fixture()
+  const earlier = Array.from({ length: 99 }, (_, index) => Object.assign(new Job(), input.create, {
+    id: uuidv5('earlier-create-' + index, operationId),
+    runnerId: organizationId,
+    createdAt: new Date('2026-09-01'),
+    completedAt: new Date('2026-09-01'),
+    payload: JSON.stringify({ ...input.payload, memoryQuota: 2 }),
+  }))
+  input.jobs.push(...earlier)
+
+  expect(historicalWorkspaceRecoverySandbox(input)).toMatchObject({ mem: 8, prevRunnerId: ownerRunnerId })
+})
+
+it('recovers the final stopped and reclaimed lifecycle with seven successful creates in its history', () => {
+  const input = fixture()
+  const previousCreates = Array.from({ length: 6 }, (_, index) => Object.assign(new Job(), input.create, {
+    id: uuidv5('previous-create-' + index, operationId),
+    createdAt: new Date('2026-09-01'),
+    completedAt: new Date('2026-09-01'),
+  }))
+  const finalLifecycle = [
+    [JobType.DESTROY_SANDBOX, '2026-10-31'],
+    [JobType.STOP_SANDBOX, '2026-10-20'],
+    [JobType.START_SANDBOX, '2026-10-02'],
+  ] as const
+  const finalLifecycleJobs = finalLifecycle.map(([type, date]) => Object.assign(new Job(), input.create, {
+    id: uuidv5(String(type), operationId),
+    type,
+    createdAt: new Date(date),
+    completedAt: new Date(date),
+  }))
+  input.jobs.splice(1, 0, ...finalLifecycleJobs)
+  input.jobs.push(...previousCreates)
+
+  expect(historicalWorkspaceRecoverySandbox(input)).toMatchObject({ id: sandboxId, prevRunnerId: ownerRunnerId })
+})
+
+it('does not fall back to an older valid configuration when the latest create conflicts', () => {
+  const input = fixture()
+  const earlier = Object.assign(new Job(), input.create, {
+    id: operationId,
+    createdAt: new Date('2026-09-01'),
+    completedAt: new Date('2026-09-01'),
+  })
+  input.jobs.push(earlier)
+  input.create.payload = JSON.stringify({ ...input.payload, snapshot: 'different-image' })
+
+  expect(() => historicalWorkspaceRecoverySandbox(input)).toThrow('incomplete or conflicting')
+})
+
+it('rejects a second workspace destruction inside the latest creation window', () => {
+  const input = fixture()
+  input.jobs.splice(1, 0, Object.assign(new Job(), input.destruction, {
+    id: operationId,
+    createdAt: new Date('2026-10-20'),
+    completedAt: new Date('2026-10-20'),
+  }))
+
+  expect(() => historicalWorkspaceRecoverySandbox(input)).toThrow('incomplete or conflicting')
+})
+
 it.each(['organization', 'owner', 'snapshot', 'resource', 'linked', 'evidence', 'incomplete', 'drift'])(
   'rejects %s conflicts instead of choosing defaults or another owner', kind => {
     const input = fixture()

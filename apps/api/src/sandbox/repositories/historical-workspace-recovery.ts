@@ -25,9 +25,9 @@ function parse(value: string | null): Record<string, unknown> {
 }
 
 /**
- * Compatibility only for a provably unchanged, standard local sandbox. A
- * single completed create, exact completed destruction and unchanged catalog
- * image are required. No default image/owner/resource inference is permitted.
+ * Compatibility only for a provably unchanged, standard local sandbox.
+ * The latest completed create through exact completed destruction must fit
+ * inside the scanned window. Older completed lifecycles cannot supply defaults.
  */
 export function historicalWorkspaceRecoverySandbox(input: {
   sandboxId: string; organizationId: string; ownerRunnerId: string;
@@ -36,18 +36,25 @@ export function historicalWorkspaceRecoverySandbox(input: {
   jobs: readonly Job[];
 }): Sandbox {
   const { sandboxId, organizationId, ownerRunnerId, snapshot, jobs } = input
-  if (!isCanonicalV4Uuid(sandboxId) || !isCanonicalV4Uuid(ownerRunnerId) || jobs.length === 0 || jobs.length > 100 ||
+  if (!isCanonicalV4Uuid(sandboxId) || !isCanonicalV4Uuid(ownerRunnerId) ||
     snapshot.name !== input.expectedSnapshot || (!snapshot.general && snapshot.organizationId !== organizationId) ||
     !snapshot.ref || snapshot.sandboxClass !== SandboxClass.CONTAINER ||
     jobs.some(job => job.resourceId !== sandboxId || job.resourceType !== ResourceType.SANDBOX || !job.completedAt)) return unavailable()
-  const successful = jobs.filter(job => job.status === JobStatus.COMPLETED)
-  const creates = successful.filter(job => job.type === JobType.CREATE_SANDBOX)
-  if (creates.length !== 1 || successful[0]?.type !== JobType.DESTROY_SANDBOX_WORKSPACE || jobs[0] !== successful[0]) return unavailable()
-  const create = creates[0], destruction = successful[0]
+  const destruction = jobs[0]
+  const latestCreateIndex = jobs.findIndex(job => job.type === JobType.CREATE_SANDBOX && job.status === JobStatus.COMPLETED)
+  // A complete final lifecycle must fit within the first 100 rows. The extra
+  // fetched row can belong to an older lifecycle and cannot change that proof.
+  if (latestCreateIndex <= 0 || latestCreateIndex >= 100 ||
+    destruction?.type !== JobType.DESTROY_SANDBOX_WORKSPACE || destruction.status !== JobStatus.COMPLETED) return unavailable()
+  const create = jobs[latestCreateIndex]
+  const created = create.completedAt
+  if (!created || created > destruction.createdAt) return unavailable()
   const payload = parse(create.payload), removed = parse(destruction.payload), evidence = parse(destruction.resultMetadata)
   const unchanged = new Set<JobType>([JobType.START_SANDBOX, JobType.STOP_SANDBOX,
-    JobType.DESTROY_SANDBOX, JobType.DESTROY_SANDBOX_WORKSPACE, JobType.CREATE_BACKUP])
-  if (jobs.slice(0, jobs.indexOf(create)).some(job => !unchanged.has(job.type))) return unavailable()
+    JobType.DESTROY_SANDBOX, JobType.CREATE_BACKUP])
+  if (jobs.slice(1, latestCreateIndex).some(job => !unchanged.has(job.type) ||
+    job.status !== JobStatus.COMPLETED || job.runnerId !== ownerRunnerId ||
+    job.createdAt < created || !job.completedAt || job.completedAt > destruction.createdAt)) return unavailable()
   if (!isCanonicalV4Uuid(create.id) || create.runnerId !== ownerRunnerId || destruction.runnerId !== ownerRunnerId ||
     payload.id !== sandboxId || (payload.organizationId !== undefined && payload.organizationId !== organizationId) || payload.userId !== organizationId ||
     payload.snapshot !== snapshot.ref || payload.sandboxClass !== SandboxClass.CONTAINER || payload.linkedSandboxId ||
