@@ -14,10 +14,15 @@ const ACTIVE_OPERATION_TTL_SECONDS = 15 * 60
 export type SandboxWorkspaceRecoveryOperationRecord =
   | ({ status: 'running'; sandboxId: string } & RecoverSandboxWorkspaceInput)
   | ({ status: 'complete'; sandboxId: string; result: SandboxWorkspaceRecoveryResult } & RecoverSandboxWorkspaceInput)
+  | ({ status: 'failed'; sandboxId: string; errorMessage?: string } & RecoverSandboxWorkspaceInput)
 
 @Injectable()
 export class SandboxWorkspaceRecoveryOperationStore {
   constructor(@InjectRedis() private readonly redis: Redis) {}
+
+  async getActive(sandboxId: string): Promise<string | null> {
+    return this.redis.get(this.activeKey(sandboxId))
+  }
 
   async get(sandboxId: string, operationId: string): Promise<SandboxWorkspaceRecoveryOperationRecord | null> {
     const raw = await this.redis.get(this.key(sandboxId, operationId))
@@ -28,7 +33,7 @@ export class SandboxWorkspaceRecoveryOperationStore {
     }
     const record = value as Partial<SandboxWorkspaceRecoveryOperationRecord>
     if (
-      (record.status !== 'running' && record.status !== 'complete') ||
+      (record.status !== 'running' && record.status !== 'complete' && record.status !== 'failed') ||
       record.operationId !== operationId ||
       record.sandboxId !== sandboxId ||
       typeof record.ownerRunnerId !== 'string' ||
@@ -39,6 +44,9 @@ export class SandboxWorkspaceRecoveryOperationStore {
     }
     if (record.status === 'complete' && (!record.result || typeof record.result !== 'object')) {
       throw new Error('Invalid completed workspace recovery operation record')
+    }
+    if (record.status === 'failed' && record.errorMessage !== undefined && typeof record.errorMessage !== 'string') {
+      throw new Error('Invalid failed workspace recovery operation record')
     }
     return record as SandboxWorkspaceRecoveryOperationRecord
   }
@@ -80,6 +88,41 @@ export class SandboxWorkspaceRecoveryOperationStore {
       JSON.stringify(record),
       OPERATION_TTL_SECONDS,
     )
+  }
+
+  /**
+   * Atomically marks a running recovery operation as terminal `failed` and
+   * compare-and-deletes the active-operation key ONLY when it still matches
+   * `operationId` (never clobbering a newer operation or overwriting `complete`).
+   */
+  async fail(sandboxId: string, operationId: string, errorMessage?: string): Promise<boolean> {
+    const updated = await this.redis.eval(
+      `local raw = redis.call('GET', KEYS[2])
+       if raw then
+         local ok, record = pcall(cjson.decode, raw)
+         if ok and type(record) == 'table' then
+           if record.status == 'complete' then
+             if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
+             return 0
+           end
+           if record.status == 'running' and record.operationId == ARGV[1] and record.sandboxId == ARGV[4] then
+             record.status = 'failed'
+             if ARGV[2] ~= '' then record.errorMessage = ARGV[2] end
+             redis.call('SET', KEYS[2], cjson.encode(record), 'EX', ARGV[3])
+           end
+         end
+       end
+       if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
+       return 1`,
+      2,
+      this.activeKey(sandboxId),
+      this.key(sandboxId, operationId),
+      operationId,
+      errorMessage ?? '',
+      OPERATION_TTL_SECONDS,
+      sandboxId,
+    )
+    return Number(updated) === 1
   }
 
   private key(sandboxId: string, operationId: string): string {

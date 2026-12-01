@@ -8,9 +8,11 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -54,6 +56,19 @@ func NewExecutor(cfg *ExecutorConfig) (*Executor, error) {
 	}, nil
 }
 
+type jobStatusUpdateHTTPError struct {
+	StatusCode int
+	Err        error
+}
+
+func (e *jobStatusUpdateHTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d: %v", e.StatusCode, e.Err)
+}
+
+func (e *jobStatusUpdateHTTPError) Unwrap() error {
+	return e.Err
+}
+
 // Execute processes a job and updates its status
 func (e *Executor) Execute(ctx context.Context, job *apiclient.Job) {
 	// Extract trace context from job to continue distributed trace
@@ -84,7 +99,7 @@ func (e *Executor) Execute(ctx context.Context, job *apiclient.Job) {
 	jobLog.InfoContext(ctx, "Executing job")
 
 	// Execute the job based on type
-	resultMetadata, err := e.executeJob(ctx, job)
+	resultMetadata, onStatusConflict, err := e.executeJob(ctx, job)
 
 	// Update job status
 	status := apiclient.JOBSTATUS_COMPLETED
@@ -99,13 +114,25 @@ func (e *Executor) Execute(ctx context.Context, job *apiclient.Job) {
 	}
 
 	// Report status to API
-	if err := e.updateJobStatus(ctx, job.GetId(), status, resultMetadata, errorMessage); err != nil {
-		jobLog.ErrorContext(ctx, "Failed to update job status", "error", err)
+	if updateErr := e.updateJobStatus(ctx, job.GetId(), status, resultMetadata, errorMessage); updateErr != nil {
+		jobLog.ErrorContext(ctx, "Failed to update job status", "error", updateErr)
+		var httpErr *jobStatusUpdateHTTPError
+		if status == apiclient.JOBSTATUS_COMPLETED &&
+			onStatusConflict != nil &&
+			errors.As(updateErr, &httpErr) &&
+			httpErr.StatusCode == http.StatusConflict {
+			jobLog.WarnContext(ctx, "Control plane rejected late job completion with 409 Conflict; cleaning up uncommitted compute")
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if cleanupErr := onStatusConflict(cleanupCtx); cleanupErr != nil {
+				jobLog.ErrorContext(ctx, "Failed to clean up uncommitted compute after 409 Conflict", "error", cleanupErr)
+			}
+		}
 	}
 }
 
 // executeJob dispatches to the appropriate handler based on job type
-func (e *Executor) executeJob(ctx context.Context, job *apiclient.Job) (any, error) {
+func (e *Executor) executeJob(ctx context.Context, job *apiclient.Job) (any, func(context.Context) error, error) {
 	// Create a span for the job execution
 	tracer := otel.Tracer("runner")
 	ctx, span := tracer.Start(ctx, fmt.Sprintf("execute_%s", job.GetType()),
@@ -127,6 +154,7 @@ func (e *Executor) executeJob(ctx context.Context, job *apiclient.Job) (any, err
 
 	// Dispatch to handler
 	var resultMetadata any
+	var onStatusConflict func(context.Context) error
 	var err error
 	switch job.GetType() {
 	case apiclient.JOBTYPE_CREATE_SANDBOX:
@@ -140,7 +168,7 @@ func (e *Executor) executeJob(ctx context.Context, job *apiclient.Job) (any, err
 	case apiclient.JOBTYPE_DESTROY_SANDBOX_WORKSPACE:
 		resultMetadata, err = e.destroySandboxWorkspace(ctx, job)
 	case apiclient.JOBTYPE_RECOVER_SANDBOX_WORKSPACE:
-		resultMetadata, err = e.recoverSandboxWorkspace(ctx, job)
+		resultMetadata, onStatusConflict, err = e.recoverSandboxWorkspace(ctx, job)
 	case apiclient.JOBTYPE_RESIZE_SANDBOX:
 		resultMetadata, err = e.resizeSandbox(ctx, job)
 	case apiclient.JOBTYPE_CREATE_BACKUP:
@@ -172,7 +200,7 @@ func (e *Executor) executeJob(ctx context.Context, job *apiclient.Job) (any, err
 		span.SetStatus(codes.Error, "job execution failed")
 	}
 
-	return resultMetadata, err
+	return resultMetadata, onStatusConflict, err
 }
 
 // updateJobStatus reports job completion status to the API
@@ -215,7 +243,7 @@ func (e *Executor) updateJobStatus(ctx context.Context, jobID string, status api
 			req := e.client.JobsAPI.UpdateJobStatus(ctx, jobID).UpdateJobStatus(*updateStatus)
 			_, httpResp, err := req.Execute()
 			if err != nil && httpResp != nil && httpResp.StatusCode >= http.StatusBadRequest && httpResp.StatusCode < http.StatusInternalServerError {
-				return &utils.NonRetryableError{Err: fmt.Errorf("HTTP %d: %w", httpResp.StatusCode, err)}
+				return &utils.NonRetryableError{Err: &jobStatusUpdateHTTPError{StatusCode: httpResp.StatusCode, Err: err}}
 			}
 			return err
 		},

@@ -39,6 +39,10 @@ func getSandboxStartMetadata(sandboxDto dto.CreateSandboxDTO) (map[string]string
 }
 
 func (d *DockerClient) Create(ctx context.Context, sandboxDto dto.CreateSandboxDTO) (string, string, error) {
+	return d.create(ctx, sandboxDto, nil)
+}
+
+func (d *DockerClient) create(ctx context.Context, sandboxDto dto.CreateSandboxDTO, extraLabels map[string]string) (string, string, error) {
 	defer timer.Timer()()
 
 	startTime := time.Now()
@@ -184,6 +188,12 @@ func (d *DockerClient) Create(ctx context.Context, sandboxDto dto.CreateSandboxD
 	containerConfig, hostConfig, networkingConfig, err := d.getContainerConfigs(sandboxDto, image, volumeMountPathBinds, gpuIndex)
 	if err != nil {
 		return "", "", err
+	}
+	if len(extraLabels) > 0 {
+		if containerConfig.Labels == nil {
+			containerConfig.Labels = make(map[string]string, len(extraLabels))
+		}
+		maps.Copy(containerConfig.Labels, extraLabels)
 	}
 
 	c, err := d.apiClient.ContainerCreate(ctx, containerConfig, hostConfig, networkingConfig, &v1.Platform{

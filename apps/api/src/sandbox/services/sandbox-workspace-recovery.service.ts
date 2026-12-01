@@ -104,6 +104,25 @@ export class SandboxWorkspaceRecoveryService {
     if (replay) {
       const replayed = this.replayOperation(replay, input, sandbox)
       if (replayed.outcome !== 'operation_in_progress') return replayed
+      // Heal stale 'running' records whose underlying DB job has already reached
+      // terminal FAILED (e.g. Runner rejection/timeout after an API interruption),
+      // while avoiding unnecessary DB job reads when activation already succeeded.
+      if (!this.isExactRecoveredSandbox(sandbox, input)) {
+        const existingJob = await this.findRecoveryJobForOperation(sandboxId, input.operationId)
+        if (existingJob?.status === JobStatus.FAILED) {
+          if (typeof this.operationStore.fail === 'function') {
+            await this.operationStore
+              .fail(sandboxId, input.operationId, 'Runner rejected exact workspace recovery')
+              .catch(() => undefined)
+          }
+          if (typeof this.redisLockProvider.unlockOwned === 'function') {
+            await this.redisLockProvider
+              .unlockOwned(getStateChangeLockKey(sandboxId), new LockCode(input.operationId))
+              .catch(() => undefined)
+          }
+          throw new ConflictException('Runner rejected exact workspace recovery')
+        }
+      }
     }
     if (!replay) {
       this.validateRecoverableState(sandbox)
@@ -114,9 +133,14 @@ export class SandboxWorkspaceRecoveryService {
     const lockCode = new LockCode(input.operationId)
     if (!(await this.redisLockProvider.lock(lockKey, RECOVERY_LOCK_TTL_SECONDS, lockCode))) {
       if (replay) return this.replayOperation(replay, input, sandbox)
-      throw new ConflictException('Sandbox state change is already in progress')
+      const healedLock = await this.tryHealFailedStateChangeLock(sandboxId, lockKey, input.operationId)
+      if (!healedLock || !(await this.redisLockProvider.lock(lockKey, RECOVERY_LOCK_TTL_SECONDS, lockCode))) {
+        throw new ConflictException('Sandbox state change is already in progress')
+      }
     }
     let lockLost = false
+    let operationRecorded = false
+    let activated = false
     const heartbeat = setInterval(() => {
       this.redisLockProvider
         .refreshOwned(lockKey, RECOVERY_LOCK_TTL_SECONDS, lockCode)
@@ -161,11 +185,18 @@ export class SandboxWorkspaceRecoveryService {
       let resuming = replay?.status === 'running'
       if (!resuming && !(await this.operationStore.begin(sandboxId, input))) {
         const existing = await this.operationStore.get(sandboxId, input.operationId)
-        if (!existing) throw new ConflictException('Workspace recovery operation is already in progress')
-        const replayed = this.replayOperation(existing, input, sandbox)
-        if (replayed.outcome !== 'operation_in_progress') return replayed
-        resuming = true
+        if (!existing) {
+          const healedActive = await this.tryHealFailedActiveOperation(sandboxId, input.operationId)
+          if (!healedActive || !(await this.operationStore.begin(sandboxId, input))) {
+            throw new ConflictException('Workspace recovery operation is already in progress')
+          }
+        } else {
+          const replayed = this.replayOperation(existing, input, sandbox)
+          if (replayed.outcome !== 'operation_in_progress') return replayed
+          resuming = true
+        }
       }
+      operationRecorded = true
 
       const createPayload = this.buildCreatePayload(sandbox, snapshot, input, organization?.sandboxMetadata)
       const jobPayload = {
@@ -173,6 +204,7 @@ export class SandboxWorkspaceRecoveryService {
         ownerRunnerId: owner.id,
         originalVolumeId: originalWorkspace.volumeId,
         originalVolumeSubpath: originalWorkspace.subpath,
+        sandboxState: sandbox.state,
         sandbox: createPayload,
       }
       await assertLockOwned()
@@ -216,9 +248,24 @@ export class SandboxWorkspaceRecoveryService {
       if (!this.isExactRecoveredSandbox(updated, input)) {
         throw new ConflictException('Recovered sandbox identity changed during activation')
       }
+      activated = true
       const result = this.recoveredResult(sandbox.id, input)
       await this.operationStore.complete(sandbox.id, input, result)
       return result
+    } catch (error) {
+      if (operationRecorded && !activated) {
+        const shouldPreserveCompletedJob =
+          error instanceof ConflictException &&
+          error.message === 'Workspace recovery lock ownership was lost' &&
+          (await this.findRecoveryJobForOperation(sandboxId, input.operationId).catch(() => null))?.status ===
+            JobStatus.COMPLETED
+        if (!shouldPreserveCompletedJob && typeof this.operationStore.fail === 'function') {
+          await this.operationStore
+            .fail(sandboxId, input.operationId, this.failureMessageForStore(error))
+            .catch(() => undefined)
+        }
+      }
+      throw error
     } finally {
       clearInterval(heartbeat)
       await this.redisLockProvider.unlockOwned(lockKey, lockCode)
@@ -397,7 +444,85 @@ export class SandboxWorkspaceRecoveryService {
       }
       return record.result
     }
+    if (record.status === 'failed') {
+      throw new ConflictException(record.errorMessage || 'Workspace recovery operation failed')
+    }
     return { outcome: 'operation_in_progress', operationId: record.operationId, sandboxId: record.sandboxId }
+  }
+
+  private async findRecoveryJobForOperation(sandboxId: string, operationId: string): Promise<Job | null> {
+    if (typeof this.jobService.findOne !== 'function') return null
+    const jobId = uuidv5('recover-workspace', operationId)
+    const job = await this.jobService.findOne(jobId)
+    if (
+      !job ||
+      job.id !== jobId ||
+      job.type !== JobType.RECOVER_SANDBOX_WORKSPACE ||
+      job.resourceType !== ResourceType.SANDBOX ||
+      job.resourceId !== sandboxId
+    ) {
+      return null
+    }
+    return job
+  }
+
+  private async tryHealFailedActiveOperation(sandboxId: string, currentOperationId: string): Promise<boolean> {
+    if (typeof this.operationStore.getActive !== 'function' || typeof this.operationStore.fail !== 'function') {
+      return false
+    }
+    const activeOperationId = await this.operationStore.getActive(sandboxId)
+    if (!activeOperationId || activeOperationId === currentOperationId || !isCanonicalV4Uuid(activeOperationId)) {
+      return false
+    }
+    const activeJob = await this.findRecoveryJobForOperation(sandboxId, activeOperationId)
+    if (activeJob?.status !== JobStatus.FAILED) {
+      return false
+    }
+    await this.operationStore.fail(sandboxId, activeOperationId, 'Runner rejected exact workspace recovery')
+    return true
+  }
+
+  private async tryHealFailedStateChangeLock(
+    sandboxId: string,
+    lockKey: string,
+    currentOperationId: string,
+  ): Promise<boolean> {
+    if (
+      typeof this.redisLockProvider.getCode !== 'function' ||
+      typeof this.redisLockProvider.unlockOwned !== 'function'
+    ) {
+      return false
+    }
+    const holder = await this.redisLockProvider.getCode(lockKey)
+    if (!holder) {
+      return false
+    }
+    const holderOperationId = holder.getCode()
+    if (!holderOperationId || holderOperationId === currentOperationId || !isCanonicalV4Uuid(holderOperationId)) {
+      return false
+    }
+    const holderJob = await this.findRecoveryJobForOperation(sandboxId, holderOperationId)
+    if (holderJob?.status !== JobStatus.FAILED) {
+      return false
+    }
+    if (typeof this.operationStore.fail === 'function') {
+      await this.operationStore
+        .fail(sandboxId, holderOperationId, 'Runner rejected exact workspace recovery')
+        .catch(() => undefined)
+    }
+    await this.redisLockProvider.unlockOwned(lockKey, holder)
+    return true
+  }
+
+  private failureMessageForStore(error: unknown): string {
+    if (
+      error instanceof ConflictException ||
+      error instanceof ServiceUnavailableException ||
+      error instanceof BadRequestException
+    ) {
+      return error.message
+    }
+    return 'Workspace recovery operation failed'
   }
 
   private isExactRecoveredSandbox(sandbox: Sandbox, input: RecoverSandboxWorkspaceInput): boolean {
