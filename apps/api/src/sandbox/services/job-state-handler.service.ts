@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 
-import { Injectable, Logger } from '@nestjs/common'
+import { Injectable, Logger, Optional } from '@nestjs/common'
 import { EventEmitter2 } from '@nestjs/event-emitter'
 import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
@@ -26,6 +26,7 @@ import { SandboxEvents } from '../constants/sandbox-events.constants'
 import { SandboxStartedEvent } from '../events/sandbox-started.event'
 import { persistSnapshotFromSandbox } from '../utils/persist-snapshot-from-sandbox.util'
 import { Runner } from '../entities/runner.entity'
+import { SandboxWorkspaceRecoveryOperationStore } from './sandbox-workspace-recovery-operation.store'
 
 /**
  * Service for handling entity state updates based on job completion (v2 runners only).
@@ -44,6 +45,8 @@ export class JobStateHandlerService {
     private readonly eventEmitter: EventEmitter2,
     @InjectRepository(Runner)
     private readonly runnerRepository: Repository<Runner>,
+    @Optional()
+    private readonly workspaceRecoveryOperationStore?: SandboxWorkspaceRecoveryOperationStore,
   ) {}
 
   private async runnerIsDraining(sandbox: Sandbox): Promise<boolean> {
@@ -114,6 +117,9 @@ export class JobStateHandlerService {
       case JobType.RECOVER_SANDBOX:
         await this.handleRecoverSandboxJobCompletion(job)
         break
+      case JobType.RECOVER_SANDBOX_WORKSPACE:
+        await this.handleRecoverSandboxWorkspaceJobCompletion(job)
+        break
       case JobType.FORK_SANDBOX:
         await this.handleForkSandboxJobCompletion(job)
         break
@@ -128,6 +134,34 @@ export class JobStateHandlerService {
     // check, so it can delete a lock still held by a running syncInstanceState loop for this sandbox
     // (e.g. a DESTROY completing mid-loop), making it fan out duplicate jobs. Each holder releases
     // its own lock, so no cleanup is needed.
+  }
+
+  private async handleRecoverSandboxWorkspaceJobCompletion(job: Job): Promise<void> {
+    // Only reconcile terminal FAILED jobs (e.g. Runner rejection or stale-job timeout).
+    // Successful completion is finalized synchronously by SandboxWorkspaceRecoveryService
+    // under its state-change lock after DB activation.
+    if (job.status !== JobStatus.FAILED || !this.workspaceRecoveryOperationStore) {
+      return
+    }
+
+    const sandboxId = job.resourceId
+    const operationId = job.getPayload<{ operationId?: unknown }>()?.operationId
+    if (!sandboxId || typeof operationId !== 'string' || !operationId) {
+      return
+    }
+
+    try {
+      await this.workspaceRecoveryOperationStore.fail(
+        sandboxId,
+        operationId,
+        'Runner rejected exact workspace recovery',
+      )
+    } catch (error) {
+      this.logger.error(
+        `Error reconciling failed RECOVER_SANDBOX_WORKSPACE job ${job.id} for sandbox ${sandboxId}:`,
+        error,
+      )
+    }
   }
 
   private async handleCreateSandboxJobCompletion(job: Job): Promise<void> {
