@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 
+import { LockCode } from '../common/redis-lock.provider'
 import { Sandbox } from '../entities/sandbox.entity'
 import { JobStatus } from '../enums/job-status.enum'
 import { JobType } from '../enums/job-type.enum'
@@ -61,8 +62,10 @@ const input = {
 function operationStore() {
   return {
     get: jest.fn().mockResolvedValue(null),
+    getActive: jest.fn().mockResolvedValue(null),
     begin: jest.fn().mockResolvedValue(true),
     complete: jest.fn().mockResolvedValue(undefined),
+    fail: jest.fn().mockResolvedValue(true),
   }
 }
 
@@ -145,6 +148,7 @@ describe('SandboxWorkspaceRecoveryService', () => {
       ownerRunnerId,
       originalVolumeId,
       originalVolumeSubpath: subpath,
+      sandboxState: SandboxState.DESTROYED,
       sandbox: {
         id: sandboxId,
         volumes: [
@@ -278,6 +282,442 @@ describe('SandboxWorkspaceRecoveryService', () => {
     expect(jobService.createJob).not.toHaveBeenCalled()
     expect(jobService.findOne).not.toHaveBeenCalled()
     expect(store.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases active lock and marks operation failed when Runner rejects the recovery job', async () => {
+    const failedJob = {
+      id: uuidv5('recover-workspace', operationId),
+      type: JobType.RECOVER_SANDBOX_WORKSPACE,
+      runnerId: ownerRunnerId,
+      resourceType: ResourceType.SANDBOX,
+      resourceId: sandboxId,
+      status: JobStatus.FAILED,
+      errorMessage: 'sandbox compute must be destroyed before workspace operation',
+    }
+    const jobService = {
+      createJob: jest.fn().mockImplementation(async (...args) => ({
+        ...failedJob,
+        payload: JSON.stringify(args[5]),
+      })),
+      findOne: jest.fn().mockResolvedValue(failedJob),
+    }
+    const store = operationStore()
+    const service = new SandboxWorkspaceRecoveryService(
+      { findOneOrFail: jest.fn().mockResolvedValue(sandbox()), updateWhere: jest.fn() } as never,
+      {
+        findOne: jest.fn().mockResolvedValue({
+          id: ownerRunnerId,
+          apiVersion: '2',
+          region: 'local',
+          state: RunnerState.READY,
+          unschedulable: false,
+          draining: false,
+          serviceHealth: [{ serviceName: 'local-volume', healthy: true }],
+        }),
+      } as never,
+      { getEntrypointFromDockerfile: jest.fn().mockReturnValue(['/entrypoint']) } as never,
+      {} as never,
+      { findOne: jest.fn().mockResolvedValue({ sandboxMetadata: {} }) } as never,
+      { get: jest.fn().mockReturnValue('http://otel.test') } as never,
+      { registerRestoredLocalVolume: jest.fn() } as never,
+      jobService as never,
+      {
+        lock: jest.fn().mockResolvedValue(true),
+        refreshOwned: jest.fn().mockResolvedValue(true),
+        unlockOwned: jest.fn().mockResolvedValue(true),
+      } as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).rejects.toThrow(
+      'Runner rejected exact workspace recovery',
+    )
+    expect(store.fail).toHaveBeenCalledWith(sandboxId, operationId, 'Runner rejected exact workspace recovery')
+    expect(store.complete).not.toHaveBeenCalled()
+  })
+
+  it('releases active lock and fails operation on unexpected error after begin without leaking internal details', async () => {
+    const jobService = {
+      createJob: jest.fn().mockRejectedValue(new Error('db connection dropped: password=secret')),
+      findOne: jest.fn(),
+    }
+    const store = operationStore()
+    const service = new SandboxWorkspaceRecoveryService(
+      { findOneOrFail: jest.fn().mockResolvedValue(sandbox()) } as never,
+      {
+        findOne: jest.fn().mockResolvedValue({
+          id: ownerRunnerId,
+          apiVersion: '2',
+          region: 'local',
+          state: RunnerState.READY,
+          unschedulable: false,
+          draining: false,
+          serviceHealth: [{ serviceName: 'local-volume', healthy: true }],
+        }),
+      } as never,
+      { getEntrypointFromDockerfile: jest.fn().mockReturnValue(['/entrypoint']) } as never,
+      {} as never,
+      { findOne: jest.fn().mockResolvedValue({ sandboxMetadata: {} }) } as never,
+      { get: jest.fn().mockReturnValue('http://otel.test') } as never,
+      { registerRestoredLocalVolume: jest.fn() } as never,
+      jobService as never,
+      {
+        lock: jest.fn().mockResolvedValue(true),
+        refreshOwned: jest.fn().mockResolvedValue(true),
+        unlockOwned: jest.fn().mockResolvedValue(true),
+      } as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).rejects.toThrow('db connection dropped')
+    expect(store.fail).toHaveBeenCalledWith(sandboxId, operationId, 'Workspace recovery operation failed')
+  })
+
+  it('does not mark operation failed when DB activation already succeeded and only store.complete failed', async () => {
+    const completedJob = {
+      id: uuidv5('recover-workspace', operationId),
+      type: JobType.RECOVER_SANDBOX_WORKSPACE,
+      runnerId: ownerRunnerId,
+      resourceType: ResourceType.SANDBOX,
+      resourceId: sandboxId,
+      status: JobStatus.COMPLETED,
+      resultMetadata: JSON.stringify({
+        operationId,
+        sandboxId,
+        ownerRunnerId,
+        status: 'running',
+        daemonVersion: 'test-daemon',
+      }),
+    }
+    const store = operationStore()
+    store.complete.mockRejectedValue(new Error('transient redis timeout'))
+    const service = new SandboxWorkspaceRecoveryService(
+      {
+        findOneOrFail: jest.fn().mockResolvedValue(sandbox()),
+        updateWhere: jest.fn().mockImplementation(async (_id, update) => ({ ...sandbox(), ...update.updateData })),
+      } as never,
+      {
+        findOne: jest.fn().mockResolvedValue({
+          id: ownerRunnerId,
+          apiVersion: '2',
+          region: 'local',
+          state: RunnerState.READY,
+          unschedulable: false,
+          draining: false,
+          serviceHealth: [{ serviceName: 'local-volume', healthy: true }],
+        }),
+      } as never,
+      { getEntrypointFromDockerfile: jest.fn().mockReturnValue(['/entrypoint']) } as never,
+      {} as never,
+      { findOne: jest.fn().mockResolvedValue({ sandboxMetadata: {} }) } as never,
+      { get: jest.fn().mockReturnValue('http://otel.test') } as never,
+      { registerRestoredLocalVolume: jest.fn().mockResolvedValue({ id: replacementVolumeId }) } as never,
+      {
+        createJob: jest.fn().mockImplementation(async (...args) => ({
+          ...completedJob,
+          payload: JSON.stringify(args[5]),
+        })),
+        findOne: jest.fn().mockResolvedValue(completedJob),
+      } as never,
+      {
+        lock: jest.fn().mockResolvedValue(true),
+        refreshOwned: jest.fn().mockResolvedValue(true),
+        unlockOwned: jest.fn().mockResolvedValue(true),
+      } as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).rejects.toThrow('transient redis timeout')
+    expect(store.fail).not.toHaveBeenCalled()
+  })
+
+  it('heals a stale running replay when its underlying DB job is already terminal FAILED', async () => {
+    const failedJob = {
+      id: uuidv5('recover-workspace', operationId),
+      type: JobType.RECOVER_SANDBOX_WORKSPACE,
+      runnerId: ownerRunnerId,
+      resourceType: ResourceType.SANDBOX,
+      resourceId: sandboxId,
+      status: JobStatus.FAILED,
+    }
+    const store = operationStore()
+    store.get.mockResolvedValue({ status: 'running', sandboxId, ...input })
+    const lockProvider = {
+      lock: jest.fn(),
+      unlockOwned: jest.fn().mockResolvedValue(true),
+    }
+    const service = new SandboxWorkspaceRecoveryService(
+      { findOneOrFail: jest.fn().mockResolvedValue(sandbox()) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { createJob: jest.fn(), findOne: jest.fn().mockResolvedValue(failedJob) } as never,
+      lockProvider as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).rejects.toThrow(
+      'Runner rejected exact workspace recovery',
+    )
+    expect(store.fail).toHaveBeenCalledWith(sandboxId, operationId, 'Runner rejected exact workspace recovery')
+    expect(lockProvider.unlockOwned).toHaveBeenCalledTimes(1)
+    expect(lockProvider.lock).not.toHaveBeenCalled()
+  })
+
+  it('preserves request fingerprint check and returns terminal conflict when replaying a failed operation', async () => {
+    const store = operationStore()
+    store.get.mockResolvedValue({
+      status: 'failed',
+      sandboxId,
+      ...input,
+      errorMessage: 'Runner rejected exact workspace recovery',
+    })
+    const jobService = { createJob: jest.fn(), findOne: jest.fn() }
+    const service = new SandboxWorkspaceRecoveryService(
+      { findOneOrFail: jest.fn().mockResolvedValue(sandbox()) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      jobService as never,
+      {} as never,
+      store as never,
+    )
+
+    // Mismatched fingerprint still returns 400 BadRequestException
+    await expect(
+      service.recover(sandboxId, organizationId, {
+        ...input,
+        workspace: {
+          ...input.workspace,
+          volumeId: '77777777-7777-4777-8777-777777777777',
+        },
+      }),
+    ).rejects.toThrow('Workspace recovery operation does not match its original request')
+
+    // Matching replay returns terminal failure without creating a new job
+    await expect(service.recover(sandboxId, organizationId, input)).rejects.toThrow(
+      'Runner rejected exact workspace recovery',
+    )
+    expect(jobService.createJob).not.toHaveBeenCalled()
+  })
+
+  it('heals a stale active lock left by a failed prior operation so a fresh operationId succeeds immediately', async () => {
+    const staleOperationId = '99999999-9999-4999-8999-999999999999'
+    const staleJobId = uuidv5('recover-workspace', staleOperationId)
+    const freshJobId = uuidv5('recover-workspace', operationId)
+    const staleFailedJob = {
+      id: staleJobId,
+      type: JobType.RECOVER_SANDBOX_WORKSPACE,
+      runnerId: ownerRunnerId,
+      resourceType: ResourceType.SANDBOX,
+      resourceId: sandboxId,
+      status: JobStatus.FAILED,
+    }
+    const freshCompletedJob = {
+      id: freshJobId,
+      type: JobType.RECOVER_SANDBOX_WORKSPACE,
+      runnerId: ownerRunnerId,
+      resourceType: ResourceType.SANDBOX,
+      resourceId: sandboxId,
+      status: JobStatus.COMPLETED,
+      resultMetadata: JSON.stringify({
+        operationId,
+        sandboxId,
+        ownerRunnerId,
+        status: 'running',
+        daemonVersion: 'test-daemon',
+      }),
+    }
+    const store = operationStore()
+    store.begin.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    store.getActive.mockResolvedValue(staleOperationId)
+    const jobService = {
+      createJob: jest.fn().mockImplementation(async (...args) => ({
+        ...freshCompletedJob,
+        payload: JSON.stringify(args[5]),
+      })),
+      findOne: jest.fn().mockImplementation(async (id: string) => {
+        if (id === staleJobId) return staleFailedJob
+        if (id === freshJobId) return freshCompletedJob
+        return null
+      }),
+    }
+    const service = new SandboxWorkspaceRecoveryService(
+      {
+        findOneOrFail: jest.fn().mockResolvedValue(sandbox()),
+        updateWhere: jest.fn().mockImplementation(async (_id, update) => ({ ...sandbox(), ...update.updateData })),
+      } as never,
+      {
+        findOne: jest.fn().mockResolvedValue({
+          id: ownerRunnerId,
+          apiVersion: '2',
+          region: 'local',
+          state: RunnerState.READY,
+          unschedulable: false,
+          draining: false,
+          serviceHealth: [{ serviceName: 'local-volume', healthy: true }],
+        }),
+      } as never,
+      { getEntrypointFromDockerfile: jest.fn().mockReturnValue(['/entrypoint']) } as never,
+      {} as never,
+      { findOne: jest.fn().mockResolvedValue({ sandboxMetadata: {} }) } as never,
+      { get: jest.fn().mockReturnValue('http://otel.test') } as never,
+      { registerRestoredLocalVolume: jest.fn().mockResolvedValue({ id: replacementVolumeId }) } as never,
+      jobService as never,
+      {
+        lock: jest.fn().mockResolvedValue(true),
+        refreshOwned: jest.fn().mockResolvedValue(true),
+        unlockOwned: jest.fn().mockResolvedValue(true),
+      } as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).resolves.toMatchObject({
+      outcome: 'recovered',
+      operationId,
+      sandboxId,
+    })
+    expect(store.fail).toHaveBeenCalledWith(sandboxId, staleOperationId, 'Runner rejected exact workspace recovery')
+    expect(store.begin).toHaveBeenCalledTimes(2)
+    expect(store.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses to steal an active lock when the prior operation job is still IN_PROGRESS', async () => {
+    const activeOperationId = '99999999-9999-4999-8999-999999999999'
+    const activeJobId = uuidv5('recover-workspace', activeOperationId)
+    const store = operationStore()
+    store.begin.mockResolvedValue(false)
+    store.getActive.mockResolvedValue(activeOperationId)
+    const jobService = {
+      createJob: jest.fn(),
+      findOne: jest.fn().mockResolvedValue({
+        id: activeJobId,
+        type: JobType.RECOVER_SANDBOX_WORKSPACE,
+        runnerId: ownerRunnerId,
+        resourceType: ResourceType.SANDBOX,
+        resourceId: sandboxId,
+        status: JobStatus.IN_PROGRESS,
+      }),
+    }
+    const service = new SandboxWorkspaceRecoveryService(
+      { findOneOrFail: jest.fn().mockResolvedValue(sandbox()) } as never,
+      {
+        findOne: jest.fn().mockResolvedValue({
+          id: ownerRunnerId,
+          apiVersion: '2',
+          region: 'local',
+          state: RunnerState.READY,
+          unschedulable: false,
+          draining: false,
+          serviceHealth: [{ serviceName: 'local-volume', healthy: true }],
+        }),
+      } as never,
+      { getEntrypointFromDockerfile: jest.fn().mockReturnValue(['/entrypoint']) } as never,
+      {} as never,
+      { findOne: jest.fn().mockResolvedValue({ sandboxMetadata: {} }) } as never,
+      { get: jest.fn().mockReturnValue('http://otel.test') } as never,
+      { registerRestoredLocalVolume: jest.fn() } as never,
+      jobService as never,
+      {
+        lock: jest.fn().mockResolvedValue(true),
+        refreshOwned: jest.fn().mockResolvedValue(true),
+        unlockOwned: jest.fn().mockResolvedValue(true),
+      } as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).rejects.toThrow(
+      'Workspace recovery operation is already in progress',
+    )
+    expect(store.fail).not.toHaveBeenCalled()
+    expect(jobService.createJob).not.toHaveBeenCalled()
+  })
+
+  it('heals a dead state-change lock held by a failed prior recovery operation', async () => {
+    const deadOperationId = '99999999-9999-4999-8999-999999999999'
+    const deadJobId = uuidv5('recover-workspace', deadOperationId)
+    const freshJobId = uuidv5('recover-workspace', operationId)
+    const freshCompletedJob = {
+      id: freshJobId,
+      type: JobType.RECOVER_SANDBOX_WORKSPACE,
+      runnerId: ownerRunnerId,
+      resourceType: ResourceType.SANDBOX,
+      resourceId: sandboxId,
+      status: JobStatus.COMPLETED,
+      resultMetadata: JSON.stringify({
+        operationId,
+        sandboxId,
+        ownerRunnerId,
+        status: 'running',
+        daemonVersion: 'test-daemon',
+      }),
+    }
+    const store = operationStore()
+    const lockProvider = {
+      lock: jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true),
+      getCode: jest.fn().mockResolvedValue(new LockCode(deadOperationId)),
+      refreshOwned: jest.fn().mockResolvedValue(true),
+      unlockOwned: jest.fn().mockResolvedValue(true),
+    }
+    const jobService = {
+      createJob: jest.fn().mockImplementation(async (...args) => ({
+        ...freshCompletedJob,
+        payload: JSON.stringify(args[5]),
+      })),
+      findOne: jest.fn().mockImplementation(async (id: string) => {
+        if (id === deadJobId) {
+          return {
+            id: deadJobId,
+            type: JobType.RECOVER_SANDBOX_WORKSPACE,
+            runnerId: ownerRunnerId,
+            resourceType: ResourceType.SANDBOX,
+            resourceId: sandboxId,
+            status: JobStatus.FAILED,
+          }
+        }
+        return freshCompletedJob
+      }),
+    }
+    const service = new SandboxWorkspaceRecoveryService(
+      {
+        findOneOrFail: jest.fn().mockResolvedValue(sandbox()),
+        updateWhere: jest.fn().mockImplementation(async (_id, update) => ({ ...sandbox(), ...update.updateData })),
+      } as never,
+      {
+        findOne: jest.fn().mockResolvedValue({
+          id: ownerRunnerId,
+          apiVersion: '2',
+          region: 'local',
+          state: RunnerState.READY,
+          unschedulable: false,
+          draining: false,
+          serviceHealth: [{ serviceName: 'local-volume', healthy: true }],
+        }),
+      } as never,
+      { getEntrypointFromDockerfile: jest.fn().mockReturnValue(['/entrypoint']) } as never,
+      {} as never,
+      { findOne: jest.fn().mockResolvedValue({ sandboxMetadata: {} }) } as never,
+      { get: jest.fn().mockReturnValue('http://otel.test') } as never,
+      { registerRestoredLocalVolume: jest.fn().mockResolvedValue({ id: replacementVolumeId }) } as never,
+      jobService as never,
+      lockProvider as never,
+      store as never,
+    )
+
+    await expect(service.recover(sandboxId, organizationId, input)).resolves.toMatchObject({
+      outcome: 'recovered',
+      operationId,
+      sandboxId,
+    })
+    expect(store.fail).toHaveBeenCalledWith(sandboxId, deadOperationId, 'Runner rejected exact workspace recovery')
+    expect(lockProvider.unlockOwned).toHaveBeenCalledWith(expect.any(String), expect.any(LockCode))
+    expect(lockProvider.lock).toHaveBeenCalledTimes(2)
   })
 })
 

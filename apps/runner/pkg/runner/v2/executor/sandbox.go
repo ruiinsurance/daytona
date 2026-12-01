@@ -12,6 +12,7 @@ import (
 	apiclient "github.com/daytonaio/daytona/libs/api-client-go"
 	"github.com/daytonaio/runner/pkg/api/dto"
 	"github.com/daytonaio/runner/pkg/common"
+	"github.com/daytonaio/runner/pkg/docker"
 	"github.com/google/uuid"
 )
 
@@ -106,32 +107,69 @@ func (e *Executor) destroySandboxWorkspace(ctx context.Context, job *apiclient.J
 	}, nil
 }
 
-func (e *Executor) recoverSandboxWorkspace(ctx context.Context, job *apiclient.Job) (any, error) {
+func (e *Executor) confirmRecoveryJobInProgress(ctx context.Context, jobID string) error {
+	if e.client == nil || e.client.JobsAPI == nil {
+		return fmt.Errorf("API client is unavailable to verify recovery job liveness")
+	}
+	currentJob, _, err := e.client.JobsAPI.GetJob(ctx, jobID).Execute()
+	if err != nil {
+		return fmt.Errorf("verify recovery job %s liveness: %w", jobID, err)
+	}
+	if currentJob == nil || currentJob.GetStatus() != apiclient.JOBSTATUS_IN_PROGRESS {
+		status := apiclient.JobStatus("")
+		if currentJob != nil {
+			status = currentJob.GetStatus()
+		}
+		return fmt.Errorf("recovery job %s is no longer IN_PROGRESS (status=%s)", jobID, status)
+	}
+	return nil
+}
+
+func (e *Executor) recoverSandboxWorkspace(ctx context.Context, job *apiclient.Job) (any, func(context.Context) error, error) {
 	var payload RecoverSandboxWorkspacePayload
 	if err := e.parsePayload(job.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
+		return nil, nil, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
 	if !canonicalV4UUID(payload.OperationID) || !canonicalV4UUID(payload.OwnerRunnerID) ||
 		payload.Sandbox.Id != job.GetResourceId() {
-		return nil, fmt.Errorf("invalid workspace recovery identity")
+		return nil, nil, fmt.Errorf("invalid workspace recovery identity")
 	}
 
-	_, daemonVersion, err := e.docker.RecoverLocalWorkspace(
+	// Fence stale/timed-out jobs before inspecting or mutating any container.
+	if err := e.confirmRecoveryJobInProgress(ctx, job.GetId()); err != nil {
+		return nil, nil, common.FormatRecoverableError(err)
+	}
+
+	containerID, daemonVersion, err := e.docker.RecoverLocalWorkspace(
 		ctx,
 		payload.Sandbox,
 		payload.OriginalVolumeID,
 		payload.OriginalVolumeSubpath,
+		docker.RecoverLocalWorkspaceOptions{
+			OperationID:  payload.OperationID,
+			SandboxState: payload.SandboxState,
+			ConfirmActive: func(confirmCtx context.Context) error {
+				return e.confirmRecoveryJobInProgress(confirmCtx, job.GetId())
+			},
+		},
 	)
 	if err != nil {
-		return nil, common.FormatRecoverableError(err)
+		return nil, nil, common.FormatRecoverableError(err)
 	}
+
+	sandboxID := job.GetResourceId()
+	operationID := payload.OperationID
+	cleanupOnConflict := func(cleanupCtx context.Context) error {
+		return e.docker.CleanupUncommittedRecoveryContainer(cleanupCtx, sandboxID, containerID, operationID)
+	}
+
 	return map[string]any{
 		"operationId":   payload.OperationID,
-		"sandboxId":     job.GetResourceId(),
+		"sandboxId":     sandboxID,
 		"ownerRunnerId": payload.OwnerRunnerID,
 		"status":        "running",
 		"daemonVersion": daemonVersion,
-	}, nil
+	}, cleanupOnConflict, nil
 }
 
 func canonicalV4UUID(value string) bool {

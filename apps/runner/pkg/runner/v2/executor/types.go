@@ -31,5 +31,6 @@ type RecoverSandboxWorkspacePayload struct {
 	OwnerRunnerID         string               `json:"ownerRunnerId"`
 	OriginalVolumeID      string               `json:"originalVolumeId"`
 	OriginalVolumeSubpath string               `json:"originalVolumeSubpath"`
+	SandboxState          string               `json:"sandboxState,omitempty"`
 	Sandbox               dto.CreateSandboxDTO `json:"sandbox"`
 }
