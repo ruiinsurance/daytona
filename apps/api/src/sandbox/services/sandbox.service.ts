@@ -14,7 +14,8 @@ import {
   HttpStatus,
 } from '@nestjs/common'
 import { InjectRepository } from '@nestjs/typeorm'
-import { Not, Repository, LessThan, In, JsonContains, FindOptionsWhere, ILike } from 'typeorm'
+import { Not, Repository, LessThan, In, JsonContains, FindOptionsWhere, ILike, IsNull } from 'typeorm'
+import axios from 'axios'
 import { Sandbox } from '../entities/sandbox.entity'
 import { SandboxFork } from '../entities/sandbox-fork.entity'
 import { CreateSandboxDto } from '../dto/create-sandbox.dto'
@@ -126,8 +127,11 @@ import { ListSandboxesResponseDto } from '../dto/list-sandboxes-response.dto'
 import { ListSandboxesQueryDto } from '../dto/list-sandboxes-query.dto'
 import { SANDBOX_SEARCH_ADAPTER } from '../constants/sandbox-tokens'
 import { SandboxSearchAdapter } from '../interfaces/sandbox-search.interface'
+import { SandboxRebuildOperationStore } from './sandbox-rebuild-operation.store'
 
 const DEFAULT_CPU = 1
+const RUNNER_STATE_CONFIRM_TIMEOUT_MS = 5000
+const RUNNER_STATE_SYNC_LOCK_TTL_SECONDS = 30
 const DEFAULT_MEMORY = 1
 const DEFAULT_DISK = 3
 const DEFAULT_GPU = 0
@@ -164,6 +168,7 @@ export class SandboxService {
     private readonly sandboxForkRepository: Repository<SandboxFork>,
     @Inject(SANDBOX_SEARCH_ADAPTER)
     private readonly sandboxSearchAdapter: SandboxSearchAdapter,
+    private readonly rebuildOperations: SandboxRebuildOperationStore,
   ) {}
 
   protected getLockKey(id: string): string {
@@ -3225,10 +3230,60 @@ export class SandboxService {
       updateData.name = Sandbox.getSoftDeleteName(sandbox.name)
     }
 
-    await this.sandboxRepository.updateWhere(sandbox.id, {
-      updateData,
-      whereCondition: { pending: false, state: oldState, desiredState: oldDesiredState },
-    })
+    const whereCondition = { pending: false, state: oldState, desiredState: oldDesiredState }
+    if (newState === SandboxState.DESTROYED && isLocalVolumeSandbox(sandbox)) {
+      if (!sandbox.pending && sandbox.runnerId) {
+        await this.reconcileLocalDestroyedReport(sandbox, sandbox.runnerId, updateData, whereCondition)
+      }
+      return
+    }
+    await this.sandboxRepository.updateWhere(sandbox.id, { updateData, whereCondition })
+  }
+
+  private async reconcileLocalDestroyedReport(
+    sandbox: Sandbox,
+    runnerId: string,
+    updateData: Partial<Sandbox>,
+    whereCondition: FindOptionsWhere<Sandbox>,
+  ): Promise<void> {
+    const lockKey = getStateChangeLockKey(sandbox.id)
+    const lockCode = new LockCode(randomUUID())
+    if (!(await this.redisLockProvider.lock(lockKey, RUNNER_STATE_SYNC_LOCK_TTL_SECONDS, lockCode))) return
+
+    try {
+      // A rebuild can still be unresolved after its execution lock expires.
+      if (await this.rebuildOperations.hasActive(sandbox.id)) return
+
+      const runner = await this.runnerService.findOne(runnerId)
+      if (!runner?.apiUrl || !runner.apiKey) return
+
+      // Re-read live compute because a report sampled before the replacement
+      // started can arrive after the rebuild releases the lock.
+      let confirmedState: SandboxState | undefined
+      try {
+        const { data } = await axios.get<{ state?: SandboxState }>(
+          `${runner.apiUrl.replace(/\/+$/, '')}/sandboxes/${encodeURIComponent(sandbox.id)}`,
+          {
+            headers: { Authorization: `Bearer ${runner.apiKey}` },
+            timeout: RUNNER_STATE_CONFIRM_TIMEOUT_MS,
+            maxRedirects: 0,
+          },
+        )
+        confirmedState = data?.state
+      } catch {
+        this.logger.warn(`Could not confirm Runner destroyed report for sandbox ${sandbox.id}`)
+        return
+      }
+      if (confirmedState !== SandboxState.DESTROYED) return
+      if (!(await this.redisLockProvider.refreshOwned(lockKey, RUNNER_STATE_SYNC_LOCK_TTL_SECONDS, lockCode))) return
+
+      await this.sandboxRepository.updateWhere(sandbox.id, {
+        updateData,
+        whereCondition: { ...whereCondition, runnerId, snapshot: sandbox.snapshot ?? IsNull() },
+      })
+    } finally {
+      await this.redisLockProvider.unlockOwned(lockKey, lockCode)
+    }
   }
 
   @OnEvent(WarmPoolEvents.TOPUP_REQUESTED)

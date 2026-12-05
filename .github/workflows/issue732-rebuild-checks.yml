@@ -77,6 +77,8 @@ jobs:
           yarn jest --config apps/api/jest.config.ts --runInBand --runTestsByPath \
             apps/api/src/sandbox/services/sandbox-rebuild.service.spec.ts \
             apps/api/src/sandbox/services/sandbox-rebuild-admission.spec.ts \
+            apps/api/src/sandbox/services/sandbox-state-sync.rebuild.spec.ts \
+            apps/api/src/sandbox/services/sandbox.service.local-volume.spec.ts \
             apps/api/src/sandbox/services/job-state-handler.rebuild.spec.ts \
             apps/api/src/sandbox/services/sandbox-rebuild-operation.protocol.spec.ts \
             apps/api/src/sandbox/services/sandbox-rebuild-operation.view.spec.ts \
