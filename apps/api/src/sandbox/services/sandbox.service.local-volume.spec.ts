@@ -123,6 +123,7 @@ function createHarness() {
     {} as never,
     {} as never,
     {} as never,
+    {} as never,
   )
   jest.spyOn(service, 'toSandboxDto').mockImplementation(async (sandbox) => sandbox as unknown as SandboxDto)
 
