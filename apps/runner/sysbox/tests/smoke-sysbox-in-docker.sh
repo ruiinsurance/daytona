@@ -234,7 +234,7 @@ while [[ "$(docker inspect -f '{{.State.Running}}' "$RUNNER")" == "true" ]]; do
 done
 exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$RUNNER")"
 ((exit_code != 0)) || fail "runner exited 0 after sysbox-fs died"
-docker logs "$RUNNER" 2>&1 | grep -q 'critical process sysbox-fs' || fail "supervisor did not report sysbox-fs exit"
+docker logs "$RUNNER" 2>&1 | grep -F 'critical process sysbox-fs' >/dev/null || fail "supervisor did not report sysbox-fs exit"
 echo "ok: runner exited $exit_code after sysbox-fs was killed"
 
 printf '\nSysbox Runner smoke test (xfs=%s): OK\n' "$XFS"
