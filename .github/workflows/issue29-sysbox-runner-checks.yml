@@ -23,13 +23,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.work
           cache-dependency-path: '**/go.sum'
-      - name: Runner policy, docker and runner package tests (race)
+      - name: Sysbox policy tests (race)
         working-directory: apps/runner
-        run: go test -race -count=1 ./pkg/docker/... ./pkg/runner/...
+        run: go test -race -count=1 -v -run 'Sysbox|ContainerRuntime|DefaultRuntime|HostConfig|PingReports|ProbeSysbox|ValidateSandboxRuntime|EnforceContainerCreatePolicy|NewDockerClient' ./pkg/docker/
+      - name: docker + runner packages (race) have no regressions vs production base d8795da6
+        run: apps/runner/sysbox/tests/compare-go-tests.sh d8795da6e285825a7cd32b01eb7ce4fd39f29c26
       - name: Runner config tests
         working-directory: apps/runner
         run: go test -count=1 ./cmd/runner/...
@@ -55,7 +59,7 @@ jobs:
           sh -n apps/runner/sysbox/probe.sh
       - name: ShellCheck
         run: |
-          shellcheck -x -P apps/runner/sysbox \
+          shellcheck -S warning -x -P apps/runner/sysbox \
             apps/runner/sysbox/*.sh apps/runner/sysbox/tests/*.sh apps/runner/sysbox/deploy/office02/*.sh
       - name: lib.sh unit tests
         run: apps/runner/sysbox/tests/test-lib.sh

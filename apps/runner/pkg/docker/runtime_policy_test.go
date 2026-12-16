@@ -552,15 +552,22 @@ func TestContainerDiskResizeRefusesLegacyPrivilegedContainerUnderSysbox(t *testi
 	requireTestRunnerConfig(t)
 	root := trustedTempRoot(t)
 	api := newFakeSysboxDockerAPI(healthySysboxInfo())
+	sandbox := hardenedSandboxDTO(t, root)
+	workspace := localWorkspaceTestPath(root, testVolumeID, sysboxTestSandboxID)
 	var inspected container.InspectResponse
-	if err := json.Unmarshal([]byte(`{"Id":"`+sysboxTestSandboxID+`","Image":"sha256:test","State":{"Running":false},"Config":{"Image":"`+sysboxTestSnapshot+`"},"HostConfig":{"Privileged":true,"Runtime":"runc"},"GraphDriver":{"Name":"overlay2","Data":{}}}`), &inspected); err != nil {
+	inspectJSON := `{"Id":"` + sysboxTestSandboxID + `","Image":"sha256:test","State":{"Running":false},` +
+		`"Config":{"Image":"` + sysboxTestSnapshot + `"},"HostConfig":{"Privileged":true,"Runtime":"runc"},` +
+		`"Mounts":[{"Type":"bind","Source":"` + workspace + `","Destination":"/workspace"},` +
+		`{"Type":"bind","Source":"` + workspace + `","Destination":"/config"}],` +
+		`"GraphDriver":{"Name":"overlay2","Data":{}}}`
+	if err := json.Unmarshal([]byte(inspectJSON), &inspected); err != nil {
 		t.Fatal(err)
 	}
 	api.containers[sysboxTestSandboxID] = inspected
 	d := newPolicyTestDockerClient(api, SysboxRuntime, nil)
 	d.localVolumeRoot = root
 
-	err := d.ContainerDiskResize(context.Background(), sysboxTestSandboxID, 20, 0, 0, "resize", nil, nil)
+	err := d.ContainerDiskResize(context.Background(), sysboxTestSandboxID, 20, 0, 0, "resize", nil, sandbox.Volumes)
 	if err == nil || !strings.Contains(err.Error(), "Sysbox policy violation") {
 		t.Fatalf("ContainerDiskResize() error = %v, want policy violation", err)
 	}

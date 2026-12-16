@@ -122,7 +122,13 @@ RUN set -eux; \
   test -n "$MOUNT_S3_SHA256"; \
   # Pin the Ubuntu archive to a snapshot for reproducible package versions;
   # pass --build-arg APT_SNAPSHOT= to use the image's default mirrors.
-  if [ -n "$APT_SNAPSHOT" ]; then echo "APT::Snapshot \"$APT_SNAPSHOT\";" > /etc/apt/apt.conf.d/50daytona-snapshot; fi; \
+  # snapshot.ubuntu.com is HTTPS-only, so CA certificates come first from the
+  # (GPG-verified) default archive.
+  if [ -n "$APT_SNAPSHOT" ]; then \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates; \
+    echo "APT::Snapshot \"$APT_SNAPSHOT\";" > /etc/apt/apt.conf.d/50daytona-snapshot; \
+  fi; \
   apt-get update; \
   apt-get install -y --no-install-recommends \
     busybox-static ca-certificates curl fuse3 git iproute2 iptables jq kmod mount openssl \

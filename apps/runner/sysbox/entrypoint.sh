@@ -95,6 +95,13 @@ trap 'on_signal SIGTERM' TERM
 trap 'on_signal SIGINT' INT
 trap on_error ERR
 
+# Override lib.sh's die so startup failures still stop daemons in order.
+die() {
+  log "FATAL: $*"
+  shutdown_all
+  exit 1
+}
+
 # --------------------------------------------------------------- preflight ---
 
 preflight() {
