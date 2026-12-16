@@ -1,0 +1,65 @@
+# Ansible tasks for the office02 Sysbox pilot (ruiinsurance/daytona#29).
+# Drop into the office02 capacity-node role next to the task that renders the
+# Runner Compose project. Variables (set in office02 host_vars only):
+#
+#   daytona_sysbox_pilot_enabled: true
+#   daytona_runner_sysbox_image: "<registry>/daytona-runner-sysbox@sha256:<digest>"
+#   daytona_runner_compose_dir: "/app/suna-production/daytona-runner-office02"   # existing
+#   daytona_runner_compose_file: "docker-compose.yml"                            # existing
+#   daytona_sysbox_data_root: "/app/suna-production/daytona-runner-office02-sysbox"
+#
+# office01 and prod01-prod06 must keep daytona_sysbox_pilot_enabled unset/false:
+# with it false these tasks remove the override and the Runner keeps the
+# unhardened image with CONTAINER_RUNTIME unset (runc).
+
+- name: Refuse the Sysbox pilot outside office02
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'office02' or ansible_default_ipv4.address == '192.168.7.12'
+      - daytona_runner_sysbox_image is match('^[^@\s]+@sha256:[0-9a-f]{64}$')
+    fail_msg: "Sysbox pilot is office02-only and needs an immutable image digest"
+  when: daytona_sysbox_pilot_enabled | default(false)
+
+- name: Run the read-only office02 preflight
+  ansible.builtin.script: files/sysbox/preflight-host.sh
+  changed_when: false
+  when: daytona_sysbox_pilot_enabled | default(false)
+
+- name: Create the dedicated Sysbox data root (wiped by sysbox-mgr on start)
+  ansible.builtin.file:
+    path: "{{ daytona_sysbox_data_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0710"
+  when: daytona_sysbox_pilot_enabled | default(false)
+
+- name: Install the Sysbox Compose override
+  ansible.builtin.copy:
+    src: files/sysbox/compose.sysbox.override.yml
+    dest: "{{ daytona_runner_compose_dir }}/compose.sysbox.override.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: daytona_sysbox_pilot_enabled | default(false)
+
+- name: Remove the Sysbox Compose override when the pilot is disabled
+  ansible.builtin.file:
+    path: "{{ daytona_runner_compose_dir }}/compose.sysbox.override.yml"
+    state: absent
+  when: not (daytona_sysbox_pilot_enabled | default(false))
+
+- name: Validate the merged Runner Compose project
+  ansible.builtin.command:
+    cmd: >-
+      docker compose -f {{ daytona_runner_compose_file }}
+      {{ '-f compose.sysbox.override.yml' if (daytona_sysbox_pilot_enabled | default(false)) else '' }}
+      config --quiet
+    chdir: "{{ daytona_runner_compose_dir }}"
+  environment:
+    DAYTONA_RUNNER_SYSBOX_IMAGE: "{{ daytona_runner_sysbox_image | default('') }}"
+    OFFICE02_SYSBOX_DATA_ROOT: "{{ daytona_sysbox_data_root | default('') }}"
+  changed_when: false
+
+# Recreating the Runner is a manual, reviewed step during the maintenance
+# window (see RUNBOOK.md); do not let a routine playbook run restart it.

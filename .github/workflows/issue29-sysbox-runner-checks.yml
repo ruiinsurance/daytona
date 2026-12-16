@@ -1,0 +1,88 @@
+name: Issue 29 Sysbox runner checks
+
+on:
+  push:
+    branches:
+      - 'feat/29-**'
+  pull_request:
+    paths:
+      - 'apps/runner/**'
+      - '.github/workflows/issue29-sysbox-runner-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue29-sysbox-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runner-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
+      - name: Runner policy, docker and runner package tests (race)
+        working-directory: apps/runner
+        run: go test -race -count=1 ./pkg/docker/... ./pkg/runner/...
+      - name: Runner config tests
+        working-directory: apps/runner
+        run: go test -count=1 ./cmd/runner/...
+      - name: Vet
+        working-directory: apps/runner
+        run: go vet ./pkg/docker/... ./pkg/runner/... ./cmd/runner/...
+      - name: Static Sysbox image binary builds (CGO disabled)
+        working-directory: apps/runner
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/daytona-runner ./cmd/runner
+          go version -m /tmp/daytona-runner | grep -F 'CGO_ENABLED=0'
+
+  sysbox-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: |
+          for f in apps/runner/sysbox/*.sh apps/runner/sysbox/tests/*.sh apps/runner/sysbox/deploy/office02/*.sh; do
+            bash -n "$f"
+          done
+          sh -n apps/runner/sysbox/probe.sh
+      - name: ShellCheck
+        run: |
+          shellcheck -x -P apps/runner/sysbox \
+            apps/runner/sysbox/*.sh apps/runner/sysbox/tests/*.sh apps/runner/sysbox/deploy/office02/*.sh
+      - name: lib.sh unit tests
+        run: apps/runner/sysbox/tests/test-lib.sh
+      - name: office02 deployment contract tests
+        run: apps/runner/sysbox/deploy/office02/tests/test-deploy-contract.sh
+
+  sysbox-image-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        storage: [host, xfs]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Host facts
+        run: |
+          uname -a
+          stat -f -c %T /sys/fs/cgroup
+          docker version --format '{{.Server.Version}}'
+          ls -l /dev/fuse
+      - name: Install xfsprogs
+        if: matrix.storage == 'xfs'
+        run: sudo apt-get update && sudo apt-get install -y xfsprogs
+      - name: Sysbox-in-Docker smoke (${{ matrix.storage }})
+        run: |
+          args=()
+          if [ "${{ matrix.storage }}" = xfs ]; then args=(--xfs); fi
+          sudo -E env "PATH=$PATH" apps/runner/sysbox/tests/smoke-sysbox-in-docker.sh "${args[@]}"

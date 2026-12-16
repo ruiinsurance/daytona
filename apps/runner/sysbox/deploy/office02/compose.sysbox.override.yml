@@ -1,0 +1,38 @@
+# office02 Sysbox pilot: Compose override for the existing daytona-runner-office02
+# service (ruiinsurance/daytona#29). Apply on top of the current office02 Runner
+# Compose file and keep everything else (env_file, br-daytona network, port
+# 192.168.7.12:3003:3003, /var/lib/docker and /mnt binds, the read-only
+# /etc/suna-capacity-node/runner-daemon.json mount) exactly as it is today:
+#
+#   docker compose -f <office02-runner-compose.yml> -f compose.sysbox.override.yml config --quiet
+#   docker compose -f <office02-runner-compose.yml> -f compose.sysbox.override.yml up -d --no-deps runner
+#
+# The service key below must match the key in the base file (currently assumed
+# to be `runner`, container_name daytona-runner-office02). Rollback = run the
+# same `up -d --no-deps runner` without this file (see RUNBOOK.md).
+services:
+  runner:
+    # Immutable RepoDigest of the `runner-sysbox` target built from this branch.
+    image: ${DAYTONA_RUNNER_SYSBOX_IMAGE:?set DAYTONA_RUNNER_SYSBOX_IMAGE to registry/...@sha256:<digest>}
+    # The outer Runner stays a trusted privileged container (unchanged), but
+    # now gets its own cgroup namespace so nested dockerd can delegate cgroup
+    # v2 controllers to Sysbox containers.
+    privileged: true
+    cgroup: private
+    # Lets the supervisor stop daytona-runner -> dockerd (and its Sysbox
+    # sandboxes) -> sysbox-fs -> sysbox-mgr in order.
+    stop_grace_period: 5m
+    environment:
+      CONTAINER_RUNTIME: sysbox-runc
+      SYSBOX_DATA_ROOT: /var/lib/sysbox
+    volumes:
+      # Dedicated, otherwise empty host directory on /app (XFS ftype=1).
+      # sysbox-mgr deletes its contents on every start: never point this at
+      # the Docker root, the volume root or anything else.
+      - ${OFFICE02_SYSBOX_DATA_ROOT:-/app/suna-production/daytona-runner-office02-sysbox}:/var/lib/sysbox
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/daytona-sysbox-healthcheck"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 180s
