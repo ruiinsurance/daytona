@@ -16,6 +16,7 @@ import (
 	"github.com/daytonaio/runner/internal/metrics"
 	runnerapiclient "github.com/daytonaio/runner/pkg/apiclient"
 	"github.com/daytonaio/runner/pkg/docker"
+	"github.com/daytonaio/runner/pkg/models"
 )
 
 type HealthcheckServiceConfig struct {
@@ -44,11 +45,20 @@ type Service struct {
 	docker     *docker.DockerClient
 }
 
-func buildServiceHealth(dockerHealth apiclient.RunnerServiceHealth) []apiclient.RunnerServiceHealth {
-	return []apiclient.RunnerServiceHealth{dockerHealth, {
+func buildServiceHealth(dockerHealth apiclient.RunnerServiceHealth, extra ...models.RunnerServiceInfo) []apiclient.RunnerServiceHealth {
+	services := []apiclient.RunnerServiceHealth{dockerHealth, {
 		ServiceName: "local-volume",
 		Healthy:     true,
 	}}
+	for _, service := range extra {
+		health := apiclient.RunnerServiceHealth{ServiceName: service.ServiceName, Healthy: service.Healthy}
+		if service.Err != nil {
+			reason := service.Err.Error()
+			health.ErrorReason = &reason
+		}
+		services = append(services, health)
+	}
+	return services
 }
 
 // NewService creates a new healthcheck service
@@ -140,7 +150,7 @@ func (s *Service) sendHealthcheck(ctx context.Context) error {
 		dockerHealth.ErrorReason = &errStr
 	}
 
-	healthcheck.SetServiceHealth(buildServiceHealth(dockerHealth))
+	healthcheck.SetServiceHealth(buildServiceHealth(dockerHealth, s.docker.SysboxServiceHealth(reqCtx)...))
 
 	// Collect metrics
 	m, err := s.collector.Collect(reqCtx)

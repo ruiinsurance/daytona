@@ -13,6 +13,7 @@ import (
 
 	"github.com/daytonaio/common-go/pkg/utils"
 	"github.com/daytonaio/runner/pkg/api/dto"
+	"github.com/daytonaio/runner/pkg/models"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/system"
 
@@ -41,12 +42,17 @@ const (
 	sysboxDaemonDialTimeout = 2 * time.Second
 )
 
-// sysboxDaemonSockets are the gRPC endpoints sysbox-runc registers every
-// container with. They are only reachable while sysbox-mgr and sysbox-fs run
-// in the same (outer Runner) mount namespace.
-var sysboxDaemonSockets = []string{
-	"/run/sysbox/sysmgr.sock",
-	"/run/sysbox/sysfs.sock",
+// sysboxDaemon is a gRPC endpoint sysbox-runc registers every container with.
+// They are only reachable while sysbox-mgr and sysbox-fs run in the same
+// (outer Runner) mount namespace.
+type sysboxDaemon struct {
+	name   string
+	socket string
+}
+
+var sysboxDaemons = []sysboxDaemon{
+	{name: "sysbox-mgr", socket: "/run/sysbox/sysmgr.sock"},
+	{name: "sysbox-fs", socket: "/run/sysbox/sysfs.sock"},
 }
 
 // sysboxDaemonProbe checks that the Sysbox daemons accept connections.
@@ -124,16 +130,44 @@ func checkSysboxKernel(kernelVersion string) error {
 // probeSysboxDaemons dials every Sysbox daemon socket with a short timeout.
 func probeSysboxDaemons(ctx context.Context) error {
 	var errs []error
-	for _, socket := range sysboxDaemonSockets {
-		dialer := net.Dialer{Timeout: sysboxDaemonDialTimeout}
-		conn, err := dialer.DialContext(ctx, "unix", socket)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("sysbox daemon socket %s is unavailable: %w", socket, err))
-			continue
+	for _, daemon := range sysboxDaemons {
+		if err := dialSysboxDaemon(ctx, daemon); err != nil {
+			errs = append(errs, err)
 		}
-		_ = conn.Close()
 	}
 	return errors.Join(errs...)
+}
+
+func dialSysboxDaemon(ctx context.Context, daemon sysboxDaemon) error {
+	dialer := net.Dialer{Timeout: sysboxDaemonDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", daemon.socket)
+	if err != nil {
+		return fmt.Errorf("%s socket %s is unavailable: %w", daemon.name, daemon.socket, err)
+	}
+	_ = conn.Close()
+	return nil
+}
+
+// SysboxServiceHealth reports one serviceHealth entry per Sysbox component
+// (sysbox-mgr, sysbox-fs, sysbox-runc) on hardened Runners, so daytona-api
+// stores which Runners are Sysbox-hardened and whether Sysbox is healthy.
+// Default runc Runners report nothing extra.
+func (d *DockerClient) SysboxServiceHealth(ctx context.Context) []models.RunnerServiceInfo {
+	if !d.isSysboxRuntime() {
+		return nil
+	}
+	services := make([]models.RunnerServiceInfo, 0, len(sysboxDaemons)+1)
+	for _, daemon := range sysboxDaemons {
+		err := dialSysboxDaemon(ctx, daemon)
+		services = append(services, models.RunnerServiceInfo{ServiceName: daemon.name, Healthy: err == nil, Err: err})
+	}
+	runtime := models.RunnerServiceInfo{ServiceName: SysboxRuntime, Healthy: true}
+	if info, err := d.apiClient.Info(ctx); err != nil {
+		runtime.Healthy, runtime.Err = false, fmt.Errorf("inspect dockerd runtimes: %w", err)
+	} else if registered, ok := info.Runtimes[SysboxRuntime]; !ok || registered.Path != sysboxRuntimePath {
+		runtime.Healthy, runtime.Err = false, fmt.Errorf("dockerd does not report %s at %s", SysboxRuntime, sysboxRuntimePath)
+	}
+	return append(services, runtime)
 }
 
 func (d *DockerClient) isSysboxRuntime() bool {

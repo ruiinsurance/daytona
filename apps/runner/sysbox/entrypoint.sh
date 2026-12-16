@@ -164,7 +164,7 @@ wait_for() {
   local description="$1" timeout="$2" pid="$3"
   shift 3
   local waited=0
-  until "$@"; do
+  until "$@" >/dev/null 2>&1; do
     kill -0 "$pid" 2>/dev/null || die "$description: process exited during startup"
     ((waited < timeout)) || die "$description: not ready after ${timeout}s"
     sleep 1

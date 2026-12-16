@@ -38,6 +38,9 @@ check "override does not touch the Docker root" absent ':/var/lib/docker' "$OVER
 check "override does not touch the volume root" absent ':/mnt' "$OVERRIDE"
 check "override does not change networking" absent '^\s+(network_mode|networks|ports):' "$OVERRIDE"
 check "override does not default the Sysbox root into the Docker root" absent 'OFFICE02_SYSBOX_DATA_ROOT:-[^}]*(docker|volumes)' "$OVERRIDE"
+check "override labels the container as sysbox-runc hardened" grep -Eq '^\s+io\.suna\.runner\.hardening: sysbox-runc$' "$OVERRIDE"
+check "override records the sysbox_hardened profile" grep -Eq '^\s+RUNNER_HARDENING_PROFILE: sysbox_hardened$' "$OVERRIDE"
+check "ansible switches on runner_hardening_profile" grep -Fq "runner_hardening_profile | default('standard_runc')" "$DIR/ansible-tasks.yml"
 
 # Host scripts
 for script in preflight-host.sh verify-office02.sh rollback.sh; do
@@ -57,6 +60,9 @@ check "Dockerfile keeps runner as the last (default) stage" bash -c "grep -E '^F
 check "Dockerfile pins Sysbox deb SHA-256" grep -Fq 'SYSBOX_DEB_SHA256_AMD64=50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9' "$DOCKERFILE"
 check "Dockerfile pins docker dind base by digest" grep -Fq 'docker:28.5.2-dind-alpine3.22@sha256:' "$DOCKERFILE"
 check "Dockerfile verifies mount-s3 bytes" grep -Fq 'sha256sum /usr/local/bin/mount-s3' "$DOCKERFILE"
+check "Sysbox image carries io.suna.runner.hardening=sysbox-runc" grep -Fq 'io.suna.runner.hardening="sysbox-runc"' "$DOCKERFILE"
+check "Sysbox image requires a sysbox VERSION marker" grep -Fq 'case "$VERSION" in *sysbox*)' "$DOCKERFILE"
+check "standard runner stage is not relabelled" bash -c "! sed -n '/AS runner\$/,\$p' '$DOCKERFILE' | grep -q 'io.suna.runner.hardening'"
 check "Dockerfile does not run the Sysbox postinst" absent 'dpkg -i|apt-get install[^\n]*sysbox' "$DOCKERFILE"
 check "Sysbox image uses docker-init as PID 1" grep -Fq 'ENTRYPOINT ["/usr/local/bin/docker-init", "--", "/usr/local/bin/daytona-sysbox-entrypoint"]' "$DOCKERFILE"
 check "supervisor enables fsuid-map-fail-on-error" grep -Fq -- '--fsuid-map-fail-on-error' "$SYSBOX_DIR/entrypoint.sh"

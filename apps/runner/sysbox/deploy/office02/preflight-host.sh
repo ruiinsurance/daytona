@@ -44,6 +44,20 @@ selinux="$(getenforce 2>/dev/null || echo Disabled)"
 [[ "$selinux" != "Enforcing" ]] && pass "SELinux $selinux" || failc "SELinux Enforcing is unproven with Sysbox-in-Docker"
 sysrq="$(cat /proc/sys/kernel/sysrq)"
 info "kernel.sysrq=$sysrq (does not block /proc/sysrq-trigger writes; Sysbox userns does)"
+# Sysbox scaling sysctls (managed by /etc/sysctl.d/99-suna-sysbox.conf on office02).
+for pair in kernel.keys.maxkeys:20000 kernel.keys.maxbytes:400000 fs.inotify.max_user_instances:16384 fs.inotify.max_user_watches:1048576; do
+  key="${pair%%:*}" min="${pair##*:}"
+  value="$(sysctl -n "$key" 2>/dev/null || echo 0)"
+  ((value >= min)) && pass "$key=$value" || warn "$key=$value (< $min; raise via /etc/sysctl.d/99-suna-sysbox.conf)"
+done
+# Sandbox root maps to host 165536-231071 (image-pinned); host-side subordinate
+# ranges overlapping it would make audit ownership ambiguous.
+if awk -F: -v lo="$SYSBOX_SUBID_BASE" -v hi=$((SYSBOX_SUBID_BASE + 65536)) \
+  'NF == 3 && $2 < hi && $2 + $3 > lo { found = 1 } END { exit !found }' /etc/subuid /etc/subgid 2>/dev/null; then
+  warn "host /etc/subuid or /etc/subgid overlaps the Sysbox range $SYSBOX_SUBID_BASE-$((SYSBOX_SUBID_BASE + 65535))"
+else
+  pass "no host subordinate ID range overlaps $SYSBOX_SUBID_BASE-$((SYSBOX_SUBID_BASE + 65535))"
+fi
 
 echo "== storage"
 app_fs="$(findmnt -no FSTYPE --target /app)"

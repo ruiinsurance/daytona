@@ -36,6 +36,8 @@ Tests: `go -C apps/runner test -race ./pkg/docker/... ./pkg/runner/...` (`runtim
 
 ## Feasibility evidence (Sysbox CE v0.7.2, tag commit `f1c8b73c05ef`)
 
+Live office02 probe (operator, 2026-12-16): Rocky 10.3, `6.12.0-264.16.1.el10_3`, cgroup v2, `user.max_user_namespaces=1028433`, `unshare --user --map-root-user` PASS, `mount --bind -o X-mount.idmap=b:0:165536:65536` on `/app` XFS (`ftype=1,pquota`) PASS (host `911:911` seen as `166447:166447`), `/dev/fuse` present, Docker 28.5.2 overlay2. Host subuid `ruiapp:524288:65536` does not overlap the Sysbox range 165536–231071. Low `kernel.keys.*` / `fs.inotify.max_user_instances` defaults are being raised via `/etc/sysctl.d/99-suna-sysbox.conf` (preflight warns below 20000 / 400000 / 16384). Direct XFS `/var/lib/sysbox` is the default; an ext4 loopback is the documented fallback only if sysbox-mgr's own ID-mapping self-test fails on XFS.
+
 | Question | Answer | Source / enforcement |
 | --- | --- | --- |
 | Kernel 6.12 on EL10 | Supported path. Kernels ≥ 5.12 need no shiftfs, and ≥ 5.19 get ID-mapped overlayfs, so the rootfs is never chowned. | `docs/distro-compat.md`. Go and the supervisor require ≥ 5.19. |
@@ -93,6 +95,21 @@ docker buildx build --platform linux/amd64 --target runner-sysbox \
    - 911/root ownership on `LOCAL_VOLUME_ROOT` is unshifted
    - the XFS quota is enforced
 6. **daytona-runner.** Starts the Runner. If any critical process exits, the supervisor stops the rest in order and exits 1.
+
+## Marking hardened vs standard Runners
+
+None of these markers needs a daytona-api change.
+
+| Layer | Standard Runner (`runc`) | Sysbox-hardened Runner |
+| --- | --- | --- |
+| Heartbeat / `GET /info` → `daytona.runner."serviceHealth"` | `docker`, `local-volume` | adds `sysbox-mgr`, `sysbox-fs` and `sysbox-runc`, each with `healthy` and an `errorReason` when unhealthy |
+| `GET /` and `daytona.runner."appVersion"` | `v0.190.0-issue784-d8795da6-uat` | `v0.190.0-issue29-sysbox-<shortsha>`; the `runner-sysbox` build fails if `VERSION` lacks `sysbox` |
+| Image label | none on the unchanged default image; document as `io.suna.runner.hardening=runc` | `io.suna.runner.hardening=sysbox-runc` (also `io.daytona.runner.runtime=sysbox-runc`) |
+| Container label / env (Compose) | `io.suna.runner.hardening=runc` if labelled | `io.suna.runner.hardening=sysbox-runc`, `io.suna.runner.hardening-profile=sysbox_hardened`, `RUNNER_HARDENING_PROFILE=sysbox_hardened` |
+| Ops inventory (Ansible) | `runner_hardening_profile: standard_runc` (default) | `runner_hardening_profile: sysbox_hardened` (office02 only) |
+| Optional DB tag | `hardening:none` | `hardening:sysbox-runc` |
+
+`daytona.runner.tags` is safe to use for these markers. In `d8795da6` it is written only at runner creation (`runner.service.ts`) and returned by `RunnerDto`; no scheduling query filters on it. There is no update API, so setting tags on an existing runner is a reviewed manual SQL step, recorded in RUNBOOK.md.
 
 ## Tests
 

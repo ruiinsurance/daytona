@@ -599,11 +599,11 @@ func TestProbeSysboxDaemonsDialsEverySocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	original := sysboxDaemonSockets
-	t.Cleanup(func() { sysboxDaemonSockets = original })
+	original := sysboxDaemons
+	t.Cleanup(func() { sysboxDaemons = original })
 	mgr := filepath.Join(dir, "mgr.sock")
 	fs := filepath.Join(dir, "fs.sock")
-	sysboxDaemonSockets = []string{mgr, fs}
+	sysboxDaemons = []sysboxDaemon{{name: "sysbox-mgr", socket: mgr}, {name: "sysbox-fs", socket: fs}}
 
 	listener, err := net.Listen("unix", mgr)
 	if err != nil {
@@ -623,6 +623,46 @@ func TestProbeSysboxDaemonsDialsEverySocket(t *testing.T) {
 	t.Cleanup(func() { _ = fsListener.Close() })
 	if err := probeSysboxDaemons(context.Background()); err != nil {
 		t.Fatalf("probeSysboxDaemons() error = %v, want nil", err)
+	}
+}
+
+func TestSysboxServiceHealthMarksHardenedRunner(t *testing.T) {
+	dir, err := os.MkdirTemp("", "sbx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	original := sysboxDaemons
+	t.Cleanup(func() { sysboxDaemons = original })
+	mgr := filepath.Join(dir, "mgr.sock")
+	sysboxDaemons = []sysboxDaemon{{name: "sysbox-mgr", socket: mgr}, {name: "sysbox-fs", socket: filepath.Join(dir, "fs.sock")}}
+	listener, err := net.Listen("unix", mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	if got := newPolicyTestDockerClient(newFakeSysboxDockerAPI(healthySysboxInfo()), "", nil).SysboxServiceHealth(context.Background()); got != nil {
+		t.Fatalf("default Runner reported Sysbox services: %+v", got)
+	}
+
+	services := newPolicyTestDockerClient(newFakeSysboxDockerAPI(healthySysboxInfo()), SysboxRuntime, nil).SysboxServiceHealth(context.Background())
+	want := map[string]bool{"sysbox-mgr": true, "sysbox-fs": false, SysboxRuntime: true}
+	if len(services) != len(want) {
+		t.Fatalf("services = %+v, want %v", services, want)
+	}
+	for _, service := range services {
+		healthy, ok := want[service.ServiceName]
+		if !ok || service.Healthy != healthy || (service.Err == nil) != healthy {
+			t.Errorf("service %+v, want healthy=%t", service, healthy)
+		}
+	}
+
+	info := healthySysboxInfo()
+	info.Runtimes[SysboxRuntime] = system.RuntimeWithStatus{Runtime: system.Runtime{Path: "/usr/bin/runc"}}
+	services = newPolicyTestDockerClient(newFakeSysboxDockerAPI(info), SysboxRuntime, nil).SysboxServiceHealth(context.Background())
+	if last := services[len(services)-1]; last.ServiceName != SysboxRuntime || last.Healthy {
+		t.Fatalf("aliased sysbox-runc reported healthy: %+v", last)
 	}
 }
 

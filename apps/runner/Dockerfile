@@ -174,6 +174,7 @@ RUN set -eux; \
     > /usr/share/daytona-sysbox/binaries.sha256
 
 ENV CONTAINER_RUNTIME=sysbox-runc
+LABEL io.suna.runner.hardening="sysbox-runc"
 WORKDIR /usr/local/bin
 VOLUME /var/lib/docker
 HEALTHCHECK --interval=10s --timeout=10s --start-period=120s --retries=6 CMD ["/usr/local/bin/daytona-sysbox-healthcheck"]
@@ -187,10 +188,13 @@ LABEL org.opencontainers.image.source="https://github.com/ruiinsurance/daytona" 
   org.opencontainers.image.revision="${DAYTONA_SOURCE_COMMIT}" \
   org.opencontainers.image.version="${VERSION}" \
   io.daytona.runner.runtime="sysbox-runc" \
+  io.suna.runner.hardening="sysbox-runc" \
   io.daytona.runner.sysbox-version="0.7.2"
 COPY --from=build-sysbox --chmod=0755 /daytona/dist/apps/runner-sysbox /usr/local/bin/daytona-runner
 RUN set -eux; \
   printf '%s' "$DAYTONA_SOURCE_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; \
+  # appVersion (GET / and daytona.runner."appVersion") must say it is hardened.
+  case "$VERSION" in *sysbox*) ;; *) echo "VERSION must contain 'sysbox', e.g. v0.190.0-issue29-sysbox-<shortsha>" >&2; exit 1 ;; esac; \
   sha256sum /usr/local/bin/daytona-runner >> /usr/share/daytona-sysbox/binaries.sha256
 
 FROM docker:28.5.2-dind-alpine3.22 AS runner

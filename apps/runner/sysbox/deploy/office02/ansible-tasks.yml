@@ -1,29 +1,44 @@
 # Ansible tasks for the office02 Sysbox pilot (ruiinsurance/daytona#29).
-# Drop into the office02 capacity-node role next to the task that renders the
-# Runner Compose project. Variables (set in office02 host_vars only):
+# Drop into the capacity-node role next to the task that renders the Runner
+# Compose project. The single switch is the per-host hardening profile:
 #
-#   daytona_sysbox_pilot_enabled: true
+#   runner_hardening_profile: standard_runc     # default: prod01-prod06, office01
+#   runner_hardening_profile: sysbox_hardened   # office02 host_vars only
+#
+# office02 host_vars additionally set:
 #   daytona_runner_sysbox_image: "<registry>/daytona-runner-sysbox@sha256:<digest>"
 #   daytona_runner_compose_dir: "/app/suna-production/daytona-runner-office02"   # existing
 #   daytona_runner_compose_file: "docker-compose.yml"                            # existing
 #   daytona_sysbox_data_root: "/app/suna-production/daytona-runner-office02-sysbox"
 #
-# office01 and prod01-prod06 must keep daytona_sysbox_pilot_enabled unset/false:
-# with it false these tasks remove the override and the Runner keeps the
-# unhardened image with CONTAINER_RUNTIME unset (runc).
+# With standard_runc these tasks remove the override, so the Runner keeps the
+# unhardened image with CONTAINER_RUNTIME unset (runc). The profile is also
+# what ops inventories should report per Runner:
+#   standard_runc   -> container label io.suna.runner.hardening=runc (documented;
+#                      the standard image is unchanged), serviceHealth has
+#                      only docker + local-volume, appVersion without "sysbox"
+#   sysbox_hardened -> label io.suna.runner.hardening=sysbox-runc, serviceHealth
+#                      adds sysbox-mgr/sysbox-fs/sysbox-runc, appVersion
+#                      v0.190.0-issue29-sysbox-<shortsha>
 
-- name: Refuse the Sysbox pilot outside office02
+- name: Validate the Runner hardening profile
+  ansible.builtin.assert:
+    that:
+      - (runner_hardening_profile | default('standard_runc')) in ['standard_runc', 'sysbox_hardened']
+    fail_msg: "runner_hardening_profile must be standard_runc or sysbox_hardened"
+
+- name: Refuse the Sysbox profile outside office02
   ansible.builtin.assert:
     that:
       - inventory_hostname == 'office02' or ansible_default_ipv4.address == '192.168.7.12'
       - daytona_runner_sysbox_image is match('^[^@\s]+@sha256:[0-9a-f]{64}$')
-    fail_msg: "Sysbox pilot is office02-only and needs an immutable image digest"
-  when: daytona_sysbox_pilot_enabled | default(false)
+    fail_msg: "sysbox_hardened is office02-only and needs an immutable image digest"
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
 
 - name: Run the read-only office02 preflight
   ansible.builtin.script: files/sysbox/preflight-host.sh
   changed_when: false
-  when: daytona_sysbox_pilot_enabled | default(false)
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
 
 - name: Create the dedicated Sysbox data root (wiped by sysbox-mgr on start)
   ansible.builtin.file:
@@ -32,7 +47,7 @@
     owner: root
     group: root
     mode: "0710"
-  when: daytona_sysbox_pilot_enabled | default(false)
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
 
 - name: Install the Sysbox Compose override
   ansible.builtin.copy:
@@ -41,19 +56,19 @@
     owner: root
     group: root
     mode: "0644"
-  when: daytona_sysbox_pilot_enabled | default(false)
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
 
-- name: Remove the Sysbox Compose override when the pilot is disabled
+- name: Remove the Sysbox Compose override for standard Runners
   ansible.builtin.file:
     path: "{{ daytona_runner_compose_dir }}/compose.sysbox.override.yml"
     state: absent
-  when: not (daytona_sysbox_pilot_enabled | default(false))
+  when: runner_hardening_profile | default('standard_runc') == 'standard_runc'
 
 - name: Validate the merged Runner Compose project
   ansible.builtin.command:
     cmd: >-
       docker compose -f {{ daytona_runner_compose_file }}
-      {{ '-f compose.sysbox.override.yml' if (daytona_sysbox_pilot_enabled | default(false)) else '' }}
+      {{ '-f compose.sysbox.override.yml' if (runner_hardening_profile | default('standard_runc')) == 'sysbox_hardened' else '' }}
       config --quiet
     chdir: "{{ daytona_runner_compose_dir }}"
   environment:

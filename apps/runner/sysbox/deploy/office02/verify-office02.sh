@@ -73,6 +73,16 @@ docker logs "$RUNNER_CONTAINER" 2>&1 | grep -q 'sysbox probe ok' && pass "startu
   failc "no 'sysbox probe ok' in runner logs"
 in_runner printenv CONTAINER_RUNTIME | grep -qx sysbox-runc && pass "CONTAINER_RUNTIME=sysbox-runc" ||
   failc "CONTAINER_RUNTIME is not sysbox-runc"
+[[ "$(docker inspect -f '{{index .Config.Labels "io.suna.runner.hardening"}}' "$RUNNER_CONTAINER")" == "sysbox-runc" ]] &&
+  pass "label io.suna.runner.hardening=sysbox-runc" || failc "hardening label missing"
+# shellcheck disable=SC2016 # expanded inside the Runner container
+service_health="$(in_runner sh -c 'curl -fsS --max-time 10 -H "Authorization: Bearer ${DAYTONA_RUNNER_TOKEN:-$API_TOKEN}" "http://127.0.0.1:${API_PORT:-3003}/info"' 2>/dev/null |
+  jq -c '[.serviceHealth[]? | {serviceName, healthy}]' 2>/dev/null || true)"
+jq -e 'map(select(.serviceName == "sysbox-mgr" or .serviceName == "sysbox-fs" or .serviceName == "sysbox-runc") | select(.healthy)) | length == 3' \
+  <<<"${service_health:-[]}" >/dev/null && pass "GET /info serviceHealth: $service_health" ||
+  failc "GET /info serviceHealth lacks healthy sysbox-mgr/sysbox-fs/sysbox-runc: ${service_health:-unavailable}"
+version="$(curl -fsS --max-time 5 "http://$OFFICE02_IP:3003/" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
+[[ "$version" == *sysbox* ]] && pass "appVersion $version" || warn "appVersion '$version' does not carry the sysbox marker"
 in_runner docker info --format '{{json .Runtimes}}' | jq -e '."sysbox-runc".path == "/usr/bin/sysbox-runc"' >/dev/null &&
   pass "inner dockerd reports sysbox-runc" || failc "inner dockerd lacks sysbox-runc"
 in_runner jq -e '."insecure-registries" | index("registry:6000")' /run/daytona-sysbox/daemon.json >/dev/null &&

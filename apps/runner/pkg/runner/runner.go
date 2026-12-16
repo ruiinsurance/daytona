@@ -92,6 +92,9 @@ func (r *Runner) InspectRunnerServices(ctx context.Context) []models.RunnerServi
 
 	runnerServicesInfo = append(runnerServicesInfo, dockerHealth)
 	runnerServicesInfo = appendLocalVolumeServiceInfo(runnerServicesInfo)
+	// Sysbox-hardened Runners also report sysbox-mgr, sysbox-fs and
+	// sysbox-runc, which marks them as hardened in daytona-api.
+	runnerServicesInfo = append(runnerServicesInfo, r.Docker.SysboxServiceHealth(pingCtx)...)
 
 	return runnerServicesInfo
 }

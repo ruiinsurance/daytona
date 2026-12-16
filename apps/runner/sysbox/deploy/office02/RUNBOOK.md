@@ -92,7 +92,23 @@ Destructive SysRq testing (writing to the trigger) is **disposable-VM only** and
 
 After real (non-canary) sandboxes have been admitted on Sysbox, an image swap is **not** a valid rollback. Evacuating them (snapshot/recreate onto a runc Runner) needs a separate decision.
 
-## 5. Operational notes
+## 5. Hardening markers
+
+After cutover, `verify-office02.sh` asserts all of the following:
+- the container label `io.suna.runner.hardening=sysbox-runc`
+- healthy `sysbox-mgr`, `sysbox-fs` and `sysbox-runc` entries in `GET /info` `serviceHealth`, which daytona-api persists in `daytona.runner."serviceHealth"`
+- the `sysbox` marker in `appVersion`
+
+The optional DB tag is a reviewed manual change. `tags` is not used for scheduling in `d8795da6`. Run it only with explicit approval, against the daytona database:
+
+```sql
+UPDATE runner SET tags = array_append(array_remove(tags, 'hardening:none'), 'hardening:sysbox-runc')
+WHERE name = '<office02 runner name>' AND NOT ('hardening:sysbox-runc' = ANY(tags));
+```
+
+On rollback, swap the tag back to `hardening:none`.
+
+## 6. Operational notes
 
 - **Restarts.** Each restart of the outer Runner wipes `/var/lib/sysbox` (sysbox-mgr behaviour). Keep `stop_grace_period: 5m` so the supervisor can stop sandboxes first and Sysbox can sync nested Docker data back into each sandbox rootfs. `docker kill` or a host crash loses nested Docker images; workspace files are unaffected.
 - **Fail-fast.** If sysbox-mgr, sysbox-fs, dockerd or daytona-runner dies, the container exits non-zero and Compose restarts it. While Sysbox is unhealthy, `Ping` reports unhealthy to daytona-api and new creates are refused.

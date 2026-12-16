@@ -22,8 +22,14 @@ services:
     # Lets the supervisor stop daytona-runner -> dockerd (and its Sysbox
     # sandboxes) -> sysbox-fs -> sysbox-mgr in order.
     stop_grace_period: 5m
+    # Operator-visible hardening markers (docker ps --filter label=...).
+    # Standard Runners are io.suna.runner.hardening=runc / standard_runc.
+    labels:
+      io.suna.runner.hardening: sysbox-runc
+      io.suna.runner.hardening-profile: sysbox_hardened
     environment:
       CONTAINER_RUNTIME: sysbox-runc
+      RUNNER_HARDENING_PROFILE: sysbox_hardened
       SYSBOX_DATA_ROOT: /var/lib/sysbox
     volumes:
       # Dedicated, otherwise empty host directory on /app (XFS ftype=1).
