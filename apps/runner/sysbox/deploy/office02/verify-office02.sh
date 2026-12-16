@@ -69,7 +69,9 @@ info "image $(docker inspect -f '{{.Config.Image}}' "$RUNNER_CONTAINER")"
   pass "/var/lib/sysbox <- $SYSBOX_HOST_DIR" || failc "/var/lib/sysbox is not bound from $SYSBOX_HOST_DIR"
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$OFFICE02_IP:3003/" || true)"
 [[ "$code" == 2* ]] && pass "Runner API http://$OFFICE02_IP:3003/ -> $code" || failc "Runner API returned '$code'"
-docker logs "$RUNNER_CONTAINER" 2>&1 | grep -q 'sysbox probe ok' && pass "startup Sysbox probe passed" ||
+# Avoid `grep -q` with `set -o pipefail`: once container logs exceed one pipe
+# buffer, `grep -q` exits early and causes `docker logs` to exit with SIGPIPE (141).
+docker logs "$RUNNER_CONTAINER" 2>&1 | grep -F 'sysbox probe ok' >/dev/null && pass "startup Sysbox probe passed" ||
   failc "no 'sysbox probe ok' in runner logs"
 in_runner printenv CONTAINER_RUNTIME | grep -qx sysbox-runc && pass "CONTAINER_RUNTIME=sysbox-runc" ||
   failc "CONTAINER_RUNTIME is not sysbox-runc"
@@ -151,9 +153,14 @@ for url in ${HTTPS_TARGETS:-https://www.qq.com}; do
 done
 
 echo "== 5. host-side workspace ownership"
-volume_root="$(runner_mount_source /mnt)"
+volume_target="$VOLUME_MOUNT_TARGET"
+volume_root="$(runner_mount_source "$volume_target")"
+if [[ -z "$volume_root" && "$volume_target" != "/mnt" ]]; then
+  volume_target="/mnt"
+  volume_root="$(runner_mount_source /mnt)"
+fi
 source_in_runner="$(in_runner docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$SANDBOX")"
-host_ws="$volume_root${source_in_runner#/mnt}"
+host_ws="$volume_root${source_in_runner#"$volume_target"}"
 if [[ -n "$source_in_runner" && -d "$host_ws" ]]; then
   info "host workspace $host_ws"
   [[ "$(stat -c %u:%g "$host_ws")" == "911:911" ]] && pass "workspace root is 911:911 on the host" ||

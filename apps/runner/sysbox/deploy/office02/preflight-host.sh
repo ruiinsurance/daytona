@@ -86,17 +86,31 @@ compose_version="$(docker compose version --short 2>/dev/null || echo 0)"
   pass "outer runner is privileged (required for Sysbox-in-Docker)" || failc "outer runner is not privileged"
 info "outer runner cgroupns: $(docker inspect -f '{{.HostConfig.CgroupnsMode}}' "$RUNNER_CONTAINER") (pilot sets private)"
 networks="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$RUNNER_CONTAINER")"
-grep -qw br-daytona <<<"$networks" && pass "attached to br-daytona" || warn "networks: $networks"
+bridge_ok=0
+for net in $networks; do
+  br_name="$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "$net" 2>/dev/null || true)"
+  if [[ "$net" == "br-daytona" || "$br_name" == "br-daytona" ]]; then
+    bridge_ok=1
+    pass "attached to bridge network $net (iface=${br_name:-$net})"
+    break
+  fi
+done
+((bridge_ok)) || warn "networks: $networks"
 
 docker_root="$(runner_mount_source /var/lib/docker)"
-volume_root="$(runner_mount_source /mnt)"
+volume_target="$VOLUME_MOUNT_TARGET"
+volume_root="$(runner_mount_source "$volume_target")"
+if [[ -z "$volume_root" && "$volume_target" != "/mnt" ]]; then
+  volume_target="/mnt"
+  volume_root="$(runner_mount_source /mnt)"
+fi
 daemon_json="$(runner_mount_source /etc/docker/daemon.json)"
 [[ -n "$docker_root" ]] && pass "Docker root $docker_root" || failc "/var/lib/docker is not a bind mount"
-[[ -n "$volume_root" ]] && pass "volume root $volume_root -> /mnt" || failc "/mnt is not a bind mount"
-propagation="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/mnt"}}{{.Propagation}}{{end}}{{end}}' "$RUNNER_CONTAINER")"
-[[ "$propagation" == "rshared" ]] && pass "/mnt propagation rshared" || warn "/mnt propagation is '$propagation'"
+[[ -n "$volume_root" ]] && pass "volume root $volume_root -> $volume_target" || failc "$volume_target is not a bind mount"
+propagation="$(docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$volume_target\"}}{{.Propagation}}{{end}}{{end}}" "$RUNNER_CONTAINER")"
+[[ "$propagation" == "rshared" ]] && pass "$volume_target propagation rshared" || warn "$volume_target propagation is '$propagation'"
 local_root="$(docker exec "$RUNNER_CONTAINER" printenv LOCAL_VOLUME_ROOT 2>/dev/null || true)"
-[[ "$local_root" == "/mnt" ]] && pass "LOCAL_VOLUME_ROOT=/mnt" || warn "LOCAL_VOLUME_ROOT='$local_root' (probe uses it for the ownership check)"
+[[ "$local_root" == "$volume_target" ]] && pass "LOCAL_VOLUME_ROOT=$local_root" || warn "LOCAL_VOLUME_ROOT='$local_root' (expected $volume_target)"
 if [[ -n "$daemon_json" ]]; then
   pass "daemon.json mounted from $daemon_json"
   if jq -e '."insecure-registries" | index("registry:6000")' "$daemon_json" >/dev/null 2>&1; then
@@ -160,9 +174,9 @@ if ((IDMAP_PROBE)); then
   scratch="$(mktemp -d "$parent/.sysbox-idmap-probe.XXXXXX")"
   mkdir "$scratch/src" "$scratch/dst"
   chown 911:911 "$scratch/src"
-  # util-linux syntax: <type>:<id seen in the mount>:<id on disk>:<count>.
+  # util-linux syntax: <type>:<id on disk>:<id seen in the mount>:<count>.
   mapped=$((SYSBOX_SUBID_BASE + 911))
-  if mount --bind -o "X-mount.idmap=u:$mapped:911:1 g:$mapped:911:1" "$scratch/src" "$scratch/dst" 2>/dev/null; then
+  if mount --bind -o "X-mount.idmap=b:0:${SYSBOX_SUBID_BASE}:65536" "$scratch/src" "$scratch/dst" 2>/dev/null; then
     owner="$(stat -c %u:%g "$scratch/dst")"
     umount "$scratch/dst"
     [[ "$owner" == "$mapped:$mapped" ]] &&

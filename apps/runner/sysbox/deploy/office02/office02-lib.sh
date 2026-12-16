@@ -8,6 +8,7 @@
 OFFICE02_IP="${OFFICE02_IP:-192.168.7.12}"
 RUNNER_CONTAINER="${RUNNER_CONTAINER:-daytona-runner-office02}"
 SYSBOX_HOST_DIR="${OFFICE02_SYSBOX_DATA_ROOT:-/app/suna-production/daytona-runner-office02-sysbox}"
+VOLUME_MOUNT_TARGET="${VOLUME_MOUNT_TARGET:-/srv/daytona-local-volumes}"
 SYSBOX_SUBID_BASE=165536
 FAILURES=0
 
@@ -44,4 +45,5 @@ finish() {
     exit 1
   fi
   echo "all checks passed"
+  exit 0
 }

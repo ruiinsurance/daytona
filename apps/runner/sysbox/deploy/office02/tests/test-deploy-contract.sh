@@ -35,7 +35,7 @@ check "override uses the Sysbox healthcheck" grep -Fq '/usr/local/bin/daytona-sy
 check "override allows ordered shutdown" grep -Eq '^\s+stop_grace_period: ' "$OVERRIDE"
 check "override does not replace daemon.json" absent_code 'daemon\.json' "$OVERRIDE"
 check "override does not touch the Docker root" absent ':/var/lib/docker' "$OVERRIDE"
-check "override does not touch the volume root" absent ':/mnt' "$OVERRIDE"
+check "override does not touch the volume root" absent ':/(mnt|srv/daytona-local-volumes)' "$OVERRIDE"
 check "override does not change networking" absent '^\s+(network_mode|networks|ports):' "$OVERRIDE"
 check "override does not default the Sysbox root into the Docker root" absent 'OFFICE02_SYSBOX_DATA_ROOT:-[^}]*(docker|volumes)' "$OVERRIDE"
 check "override labels the container as sysbox-runc hardened" grep -Eq '^\s+io\.suna\.runner\.hardening: sysbox-runc$' "$OVERRIDE"
@@ -67,6 +67,8 @@ check "Dockerfile does not run the Sysbox postinst" absent 'dpkg -i|apt-get inst
 check "Sysbox image uses docker-init as PID 1" grep -Fq 'ENTRYPOINT ["/usr/local/bin/docker-init", "--", "/usr/local/bin/daytona-sysbox-entrypoint"]' "$DOCKERFILE"
 check "supervisor enables fsuid-map-fail-on-error" grep -Fq -- '--fsuid-map-fail-on-error' "$SYSBOX_DIR/entrypoint.sh"
 check "supervisor never disables ID-mapped mounts" absent 'disable-idmapped-mount|disable-ovfs-on-idmapped-mount' "$SYSBOX_DIR/entrypoint.sh"
+check "Dockerfile creates /etc/iptables for netrules persistence" grep -Fq '/etc/iptables' "$DOCKERFILE"
+check "office02-lib finish exits 0 on success" grep -Fq 'exit 0' "$DIR/office02-lib.sh"
 check "probe never writes SysRq" absent '(echo|printf)[^|]*>+ */proc/sysrq-trigger' "$SYSBOX_DIR/probe.sh"
 
 if ((failures > 0)); then

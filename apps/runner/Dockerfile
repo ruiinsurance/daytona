@@ -163,7 +163,7 @@ RUN set -eux; \
   useradd --system --no-create-home --shell /usr/sbin/nologin sysbox; \
   echo 'sysbox:165536:65536' >> /etc/subuid; \
   echo 'sysbox:165536:65536' >> /etc/subgid; \
-  mkdir -p /etc/docker /var/lib/sysbox /var/lib/docker; \
+  mkdir -p /etc/docker /etc/iptables /var/lib/sysbox /var/lib/docker; \
   echo '{"insecure-registries": ["registry:6000"]}' > /etc/docker/daemon.json; \
   rootfs=/usr/share/daytona-sysbox/probe-rootfs; \
   mkdir -p "$rootfs/bin" "$rootfs/proc" "$rootfs/sys" "$rootfs/dev" "$rootfs/tmp" "$rootfs/probe" "$rootfs/etc"; \
