@@ -173,6 +173,7 @@ func run() int {
 		InterSandboxNetworkEnabled:   cfg.InterSandboxNetworkEnabled,
 		GpuEnabled:                   cfg.GpuEnabled,
 		MountKvmToAndroidSandbox:     cfg.MountKvmToAndroidSandbox,
+		ContainerRuntime:             cfg.ContainerRuntime,
 	})
 	if err != nil {
 		logger.Error("Error creating Docker client wrapper", "error", err)

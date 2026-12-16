@@ -129,6 +129,11 @@ func (d *DockerClient) ContainerDiskResize(ctx context.Context, sandboxId string
 		d.logger.DebugContext(ctx, "Setting memory", "gigabytes", memory)
 	}
 
+	if err := d.enforceContainerCreatePolicy(ctx, newHostConfig); err != nil {
+		_ = d.apiClient.ContainerRename(ctx, oldName, sandboxId)
+		return err
+	}
+
 	err = utils.RetryWithExponentialBackoff(
 		ctx,
 		fmt.Sprintf("create sandbox %s", sandboxId),

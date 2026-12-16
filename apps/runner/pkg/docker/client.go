@@ -51,6 +51,11 @@ type DockerClientConfig struct {
 	InterSandboxNetworkEnabled   bool
 	GpuEnabled                   bool
 	MountKvmToAndroidSandbox     bool
+	// ContainerRuntime is CONTAINER_RUNTIME: empty/runc keeps Docker's
+	// default behavior; sysbox-runc enables the hardened Sysbox policy.
+	ContainerRuntime string
+	// sysboxProbe overrides the Sysbox daemon probe in tests.
+	sysboxProbe sysboxDaemonProbe
 }
 
 func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerClient, error) {
@@ -99,6 +104,17 @@ func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerCli
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Docker info: %w", err)
+	}
+
+	sysboxProbe := config.sysboxProbe
+	if sysboxProbe == nil {
+		sysboxProbe = probeSysboxDaemons
+	}
+	if err := verifyContainerRuntimeSupport(ctx, config, info, sysboxProbe); err != nil {
+		return nil, err
+	}
+	if config.ContainerRuntime == SysboxRuntime {
+		logger.Info("Sysbox runtime policy enabled: sandboxes are created unprivileged with sysbox-runc", "runtime", SysboxRuntime)
 	}
 
 	if !config.InterSandboxNetworkEnabled {
@@ -180,6 +196,8 @@ func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerCli
 		gpuAllocator:                 newGpuAllocator(gpuCount),
 		filesystem:                   filesystem,
 		mountKvmToAndroidSandbox:     config.MountKvmToAndroidSandbox,
+		containerRuntime:             config.ContainerRuntime,
+		sysboxProbe:                  sysboxProbe,
 	}, nil
 }
 
@@ -244,4 +262,6 @@ type DockerClient struct {
 	gpuAllocator                 *gpuAllocator
 	mountKvmToAndroidSandbox     bool
 	containerVolumeMountVerifier containerVolumeMountVerifier
+	containerRuntime             string
+	sysboxProbe                  sysboxDaemonProbe
 }
