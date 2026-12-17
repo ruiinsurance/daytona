@@ -49,6 +49,10 @@ func (d *DockerClient) Create(ctx context.Context, sandboxDto dto.CreateSandboxD
 		}
 	}()
 
+	if err := d.validateSandboxRuntimeSupport(sandboxDto); err != nil {
+		return "", "", err
+	}
+
 	state, err := d.GetSandboxState(ctx, sandboxDto.Id)
 	if err != nil && state == enums.SandboxStateError {
 		return "", "", err
@@ -183,6 +187,10 @@ func (d *DockerClient) Create(ctx context.Context, sandboxDto dto.CreateSandboxD
 
 	containerConfig, hostConfig, networkingConfig, err := d.getContainerConfigs(sandboxDto, image, volumeMountPathBinds, gpuIndex)
 	if err != nil {
+		return "", "", err
+	}
+
+	if err := d.enforceContainerCreatePolicy(ctx, hostConfig); err != nil {
 		return "", "", err
 	}
 

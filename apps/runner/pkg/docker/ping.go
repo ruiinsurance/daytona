@@ -13,5 +13,12 @@ func (d *DockerClient) Ping(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("docker ping failed: %w", err)
 	}
+	// A Sysbox Runner whose daemons died cannot create or start sandboxes,
+	// so report it unhealthy instead of letting the scheduler use it.
+	if d.isSysboxRuntime() {
+		if err := d.probeSysbox(ctx); err != nil {
+			return fmt.Errorf("sysbox health check failed: %w", err)
+		}
+	}
 	return nil
 }

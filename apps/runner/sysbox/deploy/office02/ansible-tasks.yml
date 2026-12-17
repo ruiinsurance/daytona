@@ -1,0 +1,80 @@
+# Ansible tasks for the office02 Sysbox pilot (ruiinsurance/daytona#29).
+# Drop into the capacity-node role next to the task that renders the Runner
+# Compose project. The single switch is the per-host hardening profile:
+#
+#   runner_hardening_profile: standard_runc     # default: prod01-prod06, office01
+#   runner_hardening_profile: sysbox_hardened   # office02 host_vars only
+#
+# office02 host_vars additionally set:
+#   daytona_runner_sysbox_image: "<registry>/daytona-runner-sysbox@sha256:<digest>"
+#   daytona_runner_compose_dir: "/app/suna-production/daytona-runner-office02"   # existing
+#   daytona_runner_compose_file: "docker-compose.yml"                            # existing
+#   daytona_sysbox_data_root: "/app/suna-production/daytona-runner-office02-sysbox"
+#
+# With standard_runc these tasks remove the override, so the Runner keeps the
+# unhardened image with CONTAINER_RUNTIME unset (runc). The profile is also
+# what ops inventories should report per Runner:
+#   standard_runc   -> container label io.suna.runner.hardening=runc (documented;
+#                      the standard image is unchanged), serviceHealth has
+#                      only docker + local-volume, appVersion without "sysbox"
+#   sysbox_hardened -> label io.suna.runner.hardening=sysbox-runc, serviceHealth
+#                      adds sysbox-mgr/sysbox-fs/sysbox-runc, appVersion
+#                      v0.190.0-issue29-sysbox-<shortsha>
+
+- name: Validate the Runner hardening profile
+  ansible.builtin.assert:
+    that:
+      - (runner_hardening_profile | default('standard_runc')) in ['standard_runc', 'sysbox_hardened']
+    fail_msg: "runner_hardening_profile must be standard_runc or sysbox_hardened"
+
+- name: Refuse the Sysbox profile outside office02
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'office02' or ansible_default_ipv4.address == '192.168.7.12'
+      - daytona_runner_sysbox_image is match('^[^@\s]+@sha256:[0-9a-f]{64}$')
+    fail_msg: "sysbox_hardened is office02-only and needs an immutable image digest"
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
+
+- name: Run the read-only office02 preflight
+  ansible.builtin.script: files/sysbox/preflight-host.sh
+  changed_when: false
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
+
+- name: Create the dedicated Sysbox data root (wiped by sysbox-mgr on start)
+  ansible.builtin.file:
+    path: "{{ daytona_sysbox_data_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0710"
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
+
+- name: Install the Sysbox Compose override
+  ansible.builtin.copy:
+    src: files/sysbox/compose.sysbox.override.yml
+    dest: "{{ daytona_runner_compose_dir }}/compose.sysbox.override.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: runner_hardening_profile | default('standard_runc') == 'sysbox_hardened'
+
+- name: Remove the Sysbox Compose override for standard Runners
+  ansible.builtin.file:
+    path: "{{ daytona_runner_compose_dir }}/compose.sysbox.override.yml"
+    state: absent
+  when: runner_hardening_profile | default('standard_runc') == 'standard_runc'
+
+- name: Validate the merged Runner Compose project
+  ansible.builtin.command:
+    cmd: >-
+      docker compose -f {{ daytona_runner_compose_file }}
+      {{ '-f compose.sysbox.override.yml' if (runner_hardening_profile | default('standard_runc')) == 'sysbox_hardened' else '' }}
+      config --quiet
+    chdir: "{{ daytona_runner_compose_dir }}"
+  environment:
+    DAYTONA_RUNNER_SYSBOX_IMAGE: "{{ daytona_runner_sysbox_image | default('') }}"
+    OFFICE02_SYSBOX_DATA_ROOT: "{{ daytona_sysbox_data_root | default('') }}"
+  changed_when: false
+
+# Recreating the Runner is a manual, reviewed step during the maintenance
+# window (see RUNBOOK.md); do not let a routine playbook run restart it.

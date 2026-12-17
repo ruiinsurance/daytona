@@ -44,6 +44,7 @@ type Config struct {
 	AWSVolumePrefix                    string        `envconfig:"AWS_VOLUME_PREFIX" validate:"required_if=AWSVolumeLayout single-bucket-prefix"`
 	LocalVolumeRoot                    string        `envconfig:"LOCAL_VOLUME_ROOT" default:"/srv/daytona-local-volumes"`
 	ResourceLimitsDisabled             bool          `envconfig:"RESOURCE_LIMITS_DISABLED"`
+	SandboxPidsLimit                   int64         `envconfig:"SANDBOX_PIDS_LIMIT" default:"0" validate:"min=0"`
 	DaemonStartTimeoutSec              int           `envconfig:"DAEMON_START_TIMEOUT_SEC"`
 	SandboxStartTimeoutSec             int           `envconfig:"SANDBOX_START_TIMEOUT_SEC"`
 	AndroidBootTimeoutSec              int           `envconfig:"ANDROID_BOOT_TIMEOUT_SEC"`

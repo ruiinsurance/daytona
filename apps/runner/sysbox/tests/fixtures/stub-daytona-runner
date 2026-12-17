@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for daytona-runner in the Sysbox image smoke test: serves the
+# healthcheck endpoint on :3003 so the supervisor and healthcheck can be
+# exercised without a Daytona API.
+set -eu
+mkdir -p /tmp/stub-runner
+echo ok >/tmp/stub-runner/index.html
+exec busybox httpd -f -p "${API_PORT:-3003}" -h /tmp/stub-runner

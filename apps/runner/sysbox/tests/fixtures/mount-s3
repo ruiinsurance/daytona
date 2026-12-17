@@ -1,0 +1,10 @@
+#!/bin/sh
+# Test fixture standing in for suna-enterprise infra/daytona/runner/mount-s3.
+# Real builds pass the reviewed wrapper via --build-context suna-runner=...
+set -eu
+if [ "${1:-}" = "--version" ]; then
+  s3fs --version | head -1
+  exit 0
+fi
+echo "mount-s3 test fixture: not for production" >&2
+exit 2

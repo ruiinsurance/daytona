@@ -201,8 +201,10 @@ func (d *DockerClient) getContainerHostConfig(sandboxDto dto.CreateSandboxDTO, v
 		// Privileged mode exposes every /dev/nvidia* node and bypasses the
 		// CDI cgroup rules, so GPU sandboxes have to opt out to keep their
 		// allocated card isolated. Non-GPU sandboxes still need privileged
-		// for their current workloads.
-		Privileged: gpuIndex == nil,
+		// for their current workloads on default runc Runners. Sysbox gives
+		// sandboxes the same nested-container capabilities inside a user
+		// namespace and rejects privileged specs, so it never sets it.
+		Privileged: gpuIndex == nil && !d.isSysboxRuntime(),
 		Binds:      binds,
 	}
 
@@ -232,13 +234,19 @@ func (d *DockerClient) getContainerHostConfig(sandboxDto dto.CreateSandboxDTO, v
 			Memory:     common.GBToBytes(float64(memoryQuotaGiB)),
 			MemorySwap: common.GBToBytes(float64(memoryQuotaGiB)),
 		}
+		if d.sandboxPidsLimit > 0 {
+			pidsLimit := d.sandboxPidsLimit
+			hostConfig.Resources.PidsLimit = &pidsLimit
+		}
 	}
 
-	containerRuntime := config.GetContainerRuntime()
-	if containerRuntime != "" {
-		hostConfig.Runtime = containerRuntime
+	if d.containerRuntime != "" {
+		hostConfig.Runtime = d.containerRuntime
 	}
 
+	// XFS project quotas are applied by dockerd's overlay2 driver to the
+	// container upper dir before the OCI runtime runs, so the same StorageOpt
+	// is used for runc and sysbox-runc sandboxes.
 	if !d.resourceLimitsDisabled && d.filesystem == "xfs" {
 		hostConfig.StorageOpt = map[string]string{
 			"size": fmt.Sprintf("%dG", storageQuotaGiB),

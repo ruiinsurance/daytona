@@ -157,6 +157,7 @@ func run() int {
 		ComputerUsePluginPath:        pluginPath,
 		NetRulesManager:              netRulesManager,
 		ResourceLimitsDisabled:       cfg.ResourceLimitsDisabled,
+		SandboxPidsLimit:             cfg.SandboxPidsLimit,
 		DaemonStartTimeoutSec:        cfg.DaemonStartTimeoutSec,
 		SandboxStartTimeoutSec:       cfg.SandboxStartTimeoutSec,
 		AndroidBootTimeoutSec:        cfg.AndroidBootTimeoutSec,
@@ -173,6 +174,7 @@ func run() int {
 		InterSandboxNetworkEnabled:   cfg.InterSandboxNetworkEnabled,
 		GpuEnabled:                   cfg.GpuEnabled,
 		MountKvmToAndroidSandbox:     cfg.MountKvmToAndroidSandbox,
+		ContainerRuntime:             cfg.ContainerRuntime,
 	})
 	if err != nil {
 		logger.Error("Error creating Docker client wrapper", "error", err)

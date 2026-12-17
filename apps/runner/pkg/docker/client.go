@@ -35,6 +35,7 @@ type DockerClientConfig struct {
 	ComputerUsePluginPath        string
 	NetRulesManager              *netrules.NetRulesManager
 	ResourceLimitsDisabled       bool
+	SandboxPidsLimit             int64
 	DaemonStartTimeoutSec        int
 	SandboxStartTimeoutSec       int
 	AndroidBootTimeoutSec        int
@@ -51,6 +52,11 @@ type DockerClientConfig struct {
 	InterSandboxNetworkEnabled   bool
 	GpuEnabled                   bool
 	MountKvmToAndroidSandbox     bool
+	// ContainerRuntime is CONTAINER_RUNTIME: empty/runc keeps Docker's
+	// default behavior; sysbox-runc enables the hardened Sysbox policy.
+	ContainerRuntime string
+	// sysboxProbe overrides the Sysbox daemon probe in tests.
+	sysboxProbe sysboxDaemonProbe
 }
 
 func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerClient, error) {
@@ -99,6 +105,17 @@ func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerCli
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Docker info: %w", err)
+	}
+
+	sysboxProbe := config.sysboxProbe
+	if sysboxProbe == nil {
+		sysboxProbe = probeSysboxDaemons
+	}
+	if err := verifyContainerRuntimeSupport(ctx, config, info, sysboxProbe); err != nil {
+		return nil, err
+	}
+	if config.ContainerRuntime == SysboxRuntime {
+		logger.Info("Sysbox runtime policy enabled: sandboxes are created unprivileged with sysbox-runc", "runtime", SysboxRuntime)
 	}
 
 	if !config.InterSandboxNetworkEnabled {
@@ -160,6 +177,7 @@ func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerCli
 		computerUsePluginPath:        config.ComputerUsePluginPath,
 		netRulesManager:              config.NetRulesManager,
 		resourceLimitsDisabled:       config.ResourceLimitsDisabled,
+		sandboxPidsLimit:             config.SandboxPidsLimit,
 		daemonStartTimeoutSec:        config.DaemonStartTimeoutSec,
 		sandboxStartTimeoutSec:       config.SandboxStartTimeoutSec,
 		androidBootTimeoutSec:        config.AndroidBootTimeoutSec,
@@ -180,6 +198,8 @@ func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerCli
 		gpuAllocator:                 newGpuAllocator(gpuCount),
 		filesystem:                   filesystem,
 		mountKvmToAndroidSandbox:     config.MountKvmToAndroidSandbox,
+		containerRuntime:             config.ContainerRuntime,
+		sysboxProbe:                  sysboxProbe,
 	}, nil
 }
 
@@ -221,6 +241,7 @@ type DockerClient struct {
 	computerUsePluginPath        string
 	netRulesManager              *netrules.NetRulesManager
 	resourceLimitsDisabled       bool
+	sandboxPidsLimit             int64
 	daemonStartTimeoutSec        int
 	sandboxStartTimeoutSec       int
 	androidBootTimeoutSec        int
@@ -244,4 +265,6 @@ type DockerClient struct {
 	gpuAllocator                 *gpuAllocator
 	mountKvmToAndroidSandbox     bool
 	containerVolumeMountVerifier containerVolumeMountVerifier
+	containerRuntime             string
+	sysboxProbe                  sysboxDaemonProbe
 }

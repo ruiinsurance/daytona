@@ -128,6 +128,15 @@ func (d *DockerClient) ContainerDiskResize(ctx context.Context, sandboxId string
 		newHostConfig.MemorySwap = newHostConfig.Memory
 		d.logger.DebugContext(ctx, "Setting memory", "gigabytes", memory)
 	}
+	if !d.resourceLimitsDisabled && d.sandboxPidsLimit > 0 && newHostConfig.PidsLimit == nil {
+		pidsLimit := d.sandboxPidsLimit
+		newHostConfig.PidsLimit = &pidsLimit
+	}
+
+	if err := d.enforceContainerCreatePolicy(ctx, newHostConfig); err != nil {
+		_ = d.apiClient.ContainerRename(ctx, oldName, sandboxId)
+		return err
+	}
 
 	err = utils.RetryWithExponentialBackoff(
 		ctx,
