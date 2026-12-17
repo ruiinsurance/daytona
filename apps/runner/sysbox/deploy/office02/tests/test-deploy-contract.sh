@@ -40,6 +40,9 @@ check "override does not change networking" absent '^\s+(network_mode|networks|p
 check "override does not default the Sysbox root into the Docker root" absent 'OFFICE02_SYSBOX_DATA_ROOT:-[^}]*(docker|volumes)' "$OVERRIDE"
 check "override labels the container as sysbox-runc hardened" grep -Eq '^\s+io\.suna\.runner\.hardening: sysbox-runc$' "$OVERRIDE"
 check "override records the sysbox_hardened profile" grep -Eq '^\s+RUNNER_HARDENING_PROFILE: sysbox_hardened$' "$OVERRIDE"
+check "override sets default per-sandbox SANDBOX_PIDS_LIMIT" grep -Eq '^\s+SANDBOX_PIDS_LIMIT:' "$OVERRIDE"
+check "override blocks sandbox input to runner ports" grep -Eq '^\s+SANDBOX_BLOCK_RUNNER_INPUT: "true"$' "$OVERRIDE"
+check "supervisor validates SANDBOX_EGRESS_DENY in preflight" grep -Fq 'validate_sandbox_egress_deny' "$SYSBOX_DIR/entrypoint.sh"
 check "ansible switches on runner_hardening_profile" grep -Fq "runner_hardening_profile | default('standard_runc')" "$DIR/ansible-tasks.yml"
 
 # Host scripts

@@ -36,6 +36,13 @@ services:
       CONTAINER_RUNTIME: sysbox-runc
       RUNNER_HARDENING_PROFILE: sysbox_hardened
       SYSBOX_DATA_ROOT: /var/lib/sysbox
+      # Per-sandbox PID limit (protects host PID table from fork bombs without capping outer Runner).
+      SANDBOX_PIDS_LIMIT: "${SANDBOX_PIDS_LIMIT:-4000}"
+      # Block new connections from sandbox bridges to the Runner itself (e.g. :3003, :2220); keeps DNS and return traffic.
+      SANDBOX_BLOCK_RUNNER_INPUT: "true"
+      # Optional targeted IPv4[/CIDR][:port] denylist (e.g. registry:6000, control-plane DB/API, host IP).
+      # Does not blanket-block private networks so internal model/KB/MCP endpoints stay reachable.
+      SANDBOX_EGRESS_DENY: "${SANDBOX_EGRESS_DENY:-}"
     volumes:
       # Dedicated, otherwise empty host directory on /app (XFS ftype=1).
       # sysbox-mgr deletes its contents on every start: never point this at

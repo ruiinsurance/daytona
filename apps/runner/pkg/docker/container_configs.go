@@ -234,6 +234,10 @@ func (d *DockerClient) getContainerHostConfig(sandboxDto dto.CreateSandboxDTO, v
 			Memory:     common.GBToBytes(float64(memoryQuotaGiB)),
 			MemorySwap: common.GBToBytes(float64(memoryQuotaGiB)),
 		}
+		if d.sandboxPidsLimit > 0 {
+			pidsLimit := d.sandboxPidsLimit
+			hostConfig.Resources.PidsLimit = &pidsLimit
+		}
 	}
 
 	if d.containerRuntime != "" {

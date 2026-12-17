@@ -35,6 +35,7 @@ type DockerClientConfig struct {
 	ComputerUsePluginPath        string
 	NetRulesManager              *netrules.NetRulesManager
 	ResourceLimitsDisabled       bool
+	SandboxPidsLimit             int64
 	DaemonStartTimeoutSec        int
 	SandboxStartTimeoutSec       int
 	AndroidBootTimeoutSec        int
@@ -176,6 +177,7 @@ func NewDockerClient(ctx context.Context, config DockerClientConfig) (*DockerCli
 		computerUsePluginPath:        config.ComputerUsePluginPath,
 		netRulesManager:              config.NetRulesManager,
 		resourceLimitsDisabled:       config.ResourceLimitsDisabled,
+		sandboxPidsLimit:             config.SandboxPidsLimit,
 		daemonStartTimeoutSec:        config.DaemonStartTimeoutSec,
 		sandboxStartTimeoutSec:       config.SandboxStartTimeoutSec,
 		androidBootTimeoutSec:        config.AndroidBootTimeoutSec,
@@ -239,6 +241,7 @@ type DockerClient struct {
 	computerUsePluginPath        string
 	netRulesManager              *netrules.NetRulesManager
 	resourceLimitsDisabled       bool
+	sandboxPidsLimit             int64
 	daemonStartTimeoutSec        int
 	sandboxStartTimeoutSec       int
 	androidBootTimeoutSec        int

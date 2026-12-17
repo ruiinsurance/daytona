@@ -140,3 +140,73 @@ grpc_socket_alive() {
     http://localhost/grpc.health.v1.Health/Check 2>/dev/null)" || return 1
   [[ "$code" == "200" ]]
 }
+
+# is_valid_ipv4_cidr <value>: strict IPv4 address or IPv4/prefix (no octal).
+is_valid_ipv4_cidr() {
+  local input="$1" ip prefix octet
+  local -a octets
+  if [[ "$input" == */* ]]; then
+    ip="${input%/*}"
+    prefix="${input#*/}"
+    [[ "$prefix" =~ ^(0|[1-9][0-9]?)$ ]] || return 1
+    ((prefix >= 0 && prefix <= 32)) || return 1
+  else
+    ip="$input"
+  fi
+  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  IFS='.' read -r -a octets <<<"$ip"
+  ((${#octets[@]} == 4)) || return 1
+  for octet in "${octets[@]}"; do
+    [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+    ((octet >= 0 && octet <= 255)) || return 1
+  done
+  return 0
+}
+
+# is_valid_port <value>: TCP/UDP port 1..65535 (no leading zero).
+is_valid_port() {
+  local port="$1"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+  ((port >= 1 && port <= 65535))
+}
+
+# parse_egress_deny_entry <raw>: validates and prints "<dest> <proto> <port>".
+# Accepted formats (IPv4 or IPv4/CIDR):
+#   <dest> | <dest>:all | <dest>:<port> | <dest>:tcp:<port> | <dest>:udp:<port>
+# <proto> is one of: all, both (tcp+udp), tcp, udp.
+parse_egress_deny_entry() {
+  local raw="$1" dest proto port
+  local -a parts
+  [[ -n "$raw" && "$raw" != *: && "$raw" != :* ]] || return 1
+  IFS=':' read -r -a parts <<<"$raw"
+  case "${#parts[@]}" in
+    1)
+      dest="${parts[0]}"
+      proto="all"
+      port="-"
+      ;;
+    2)
+      dest="${parts[0]}"
+      if [[ "${parts[1]}" == "all" ]]; then
+        proto="all"
+        port="-"
+      else
+        is_valid_port "${parts[1]}" || return 1
+        proto="both"
+        port="${parts[1]}"
+      fi
+      ;;
+    3)
+      dest="${parts[0]}"
+      proto="${parts[1]}"
+      port="${parts[2]}"
+      [[ "$proto" == "tcp" || "$proto" == "udp" ]] || return 1
+      is_valid_port "$port" || return 1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  is_valid_ipv4_cidr "$dest" || return 1
+  printf '%s %s %s\n' "$dest" "$proto" "$port"
+}

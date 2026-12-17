@@ -34,6 +34,11 @@ SYSBOX_STOP_TIMEOUT="${SYSBOX_STOP_TIMEOUT:-90}"
 PROBE_ROOTFS="/usr/share/daytona-sysbox/probe-rootfs"
 PROBE_UID=911
 PROBE_GID=911
+SANDBOX_BLOCK_RUNNER_INPUT="${SANDBOX_BLOCK_RUNNER_INPUT:-true}"
+SANDBOX_EGRESS_DENY="${SANDBOX_EGRESS_DENY:-}"
+SANDBOX_BRIDGE_IFACES="${SANDBOX_BRIDGE_IFACES:-br-+ docker0}"
+INPUT_GUARD_CHAIN="DAYTONA-INPUT-GUARD"
+HOST_GUARD_CHAIN="DAYTONA-HOST-GUARD"
 
 declare -A PIDS=()
 STOP_ORDER=(daytona-runner dockerd sysbox-fs sysbox-mgr)
@@ -154,6 +159,10 @@ preflight() {
     die "$SYSBOX_DATA_ROOT contains a Docker data root; refusing to let sysbox-mgr wipe it"
   contains_daytona_volumes "$sysbox_dir" &&
     die "$SYSBOX_DATA_ROOT contains Daytona volumes; refusing to let sysbox-mgr wipe it"
+
+  [[ "$SANDBOX_BLOCK_RUNNER_INPUT" == "true" || "$SANDBOX_BLOCK_RUNNER_INPUT" == "false" ]] ||
+    die "SANDBOX_BLOCK_RUNNER_INPUT must be 'true' or 'false' (got '$SANDBOX_BLOCK_RUNNER_INPUT')"
+  validate_sandbox_egress_deny
 
   log "preflight ok: kernel=$kernel cgroup=v2 sysbox-data-root=$sysbox_dir ($fs_type) docker-root=$docker_dir volumes=$volume_dir"
 }
@@ -288,6 +297,85 @@ run_sysbox_probe() {
   log "sysbox probe ok: userns, SysRq blocked, sysbox-fs procfs, unshifted ownership on $LOCAL_VOLUME_ROOT, quota=${quota_args[*]:-n/a}"
 }
 
+validate_sandbox_egress_deny() {
+  [[ -n "$SANDBOX_EGRESS_DENY" ]] || return 0
+  [[ "$SANDBOX_EGRESS_DENY" != *, && "$SANDBOX_EGRESS_DENY" != ,* ]] ||
+    die "SANDBOX_EGRESS_DENY contains an empty entry: '$SANDBOX_EGRESS_DENY'"
+  local raw
+  local -a entries
+  IFS=',' read -r -a entries <<<"$SANDBOX_EGRESS_DENY"
+  for raw in "${entries[@]}"; do
+    parse_egress_deny_entry "$raw" >/dev/null ||
+      die "invalid SANDBOX_EGRESS_DENY entry '$raw' (expected IPv4[/CIDR][:all|:port|:tcp:port|:udp:port])"
+  done
+}
+
+# apply_sandbox_network_guard installs idempotent iptables guard chains inside
+# the Runner's network namespace. It uses a targeted denylist (not a blanket
+# intranet block) so sandboxes keep reaching internal model/KB/MCP services
+# while blocking Runner control ports and sensitive infrastructure endpoints.
+# The Runner's own outbound traffic (e.g. pulling from registry:6000) does not
+# enter via the sandbox bridges and stays unaffected.
+apply_sandbox_network_guard() {
+  local -a bridges entries
+  local br raw dest proto port return_line deny_count=0
+  read -r -a bridges <<<"$SANDBOX_BRIDGE_IFACES"
+  ((${#bridges[@]} > 0)) || die "SANDBOX_BRIDGE_IFACES cannot be empty"
+
+  iptables -N "$INPUT_GUARD_CHAIN" 2>/dev/null || true
+  iptables -F "$INPUT_GUARD_CHAIN"
+  if [[ "$SANDBOX_BLOCK_RUNNER_INPUT" == "true" ]]; then
+    for br in "${bridges[@]}"; do
+      iptables -A "$INPUT_GUARD_CHAIN" -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      iptables -A "$INPUT_GUARD_CHAIN" -i "$br" -p udp --dport 53 -j RETURN
+      iptables -A "$INPUT_GUARD_CHAIN" -i "$br" -p tcp --dport 53 -j RETURN
+      iptables -A "$INPUT_GUARD_CHAIN" -i "$br" -j DROP
+    done
+  fi
+  iptables -A "$INPUT_GUARD_CHAIN" -j RETURN
+  while iptables -D INPUT -j "$INPUT_GUARD_CHAIN" 2>/dev/null; do :; done
+  iptables -I INPUT 1 -j "$INPUT_GUARD_CHAIN"
+
+  iptables -N DOCKER-USER 2>/dev/null || true
+  iptables -N "$HOST_GUARD_CHAIN" 2>/dev/null || true
+  iptables -F "$HOST_GUARD_CHAIN"
+  iptables -A "$HOST_GUARD_CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  if [[ -n "$SANDBOX_EGRESS_DENY" ]]; then
+    IFS=',' read -r -a entries <<<"$SANDBOX_EGRESS_DENY"
+    for raw in "${entries[@]}"; do
+      read -r dest proto port <<<"$(parse_egress_deny_entry "$raw")"
+      deny_count=$((deny_count + 1))
+      for br in "${bridges[@]}"; do
+        case "$proto" in
+          all)
+            iptables -A "$HOST_GUARD_CHAIN" -i "$br" -d "$dest" -j DROP
+            ;;
+          both)
+            iptables -A "$HOST_GUARD_CHAIN" -i "$br" -d "$dest" -p tcp --dport "$port" -j DROP
+            iptables -A "$HOST_GUARD_CHAIN" -i "$br" -d "$dest" -p udp --dport "$port" -j DROP
+            ;;
+          tcp | udp)
+            iptables -A "$HOST_GUARD_CHAIN" -i "$br" -d "$dest" -p "$proto" --dport "$port" -j DROP
+            ;;
+        esac
+      done
+    done
+  fi
+  iptables -A "$HOST_GUARD_CHAIN" -j RETURN
+  while iptables -D DOCKER-USER -j "$HOST_GUARD_CHAIN" 2>/dev/null; do :; done
+  return_line="$(iptables -L DOCKER-USER --line-numbers -n | awk '$2 == "RETURN" {print $1; exit}')"
+  if [[ -n "$return_line" ]]; then
+    iptables -I DOCKER-USER "$return_line" -j "$HOST_GUARD_CHAIN"
+  else
+    iptables -A DOCKER-USER -j "$HOST_GUARD_CHAIN"
+  fi
+
+  if [[ -d /etc/iptables && -w /etc/iptables ]]; then
+    iptables-save >/etc/iptables/rules.v4 2>/dev/null || true
+  fi
+  log "sandbox network guard ok: block_runner_input=$SANDBOX_BLOCK_RUNNER_INPUT deny_entries=$deny_count bridges=(${bridges[*]})"
+}
+
 start_runner() {
   daytona-runner &
   PIDS[daytona-runner]=$!
@@ -320,6 +408,7 @@ main() {
   dind true
   start_sysbox
   start_dockerd
+  apply_sandbox_network_guard
   run_sysbox_probe
   start_runner
   supervise

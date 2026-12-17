@@ -157,6 +157,7 @@ func run() int {
 		ComputerUsePluginPath:        pluginPath,
 		NetRulesManager:              netRulesManager,
 		ResourceLimitsDisabled:       cfg.ResourceLimitsDisabled,
+		SandboxPidsLimit:             cfg.SandboxPidsLimit,
 		DaemonStartTimeoutSec:        cfg.DaemonStartTimeoutSec,
 		SandboxStartTimeoutSec:       cfg.SandboxStartTimeoutSec,
 		AndroidBootTimeoutSec:        cfg.AndroidBootTimeoutSec,

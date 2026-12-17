@@ -109,6 +109,28 @@ expect_false "mgr without ovfs idmap rejected" sysbox_mgr_capabilities_ok "$work
 touch "$work/not-a-socket"
 expect_false "non-socket rejected" grpc_socket_alive "$work/not-a-socket"
 
+# parse_egress_deny_entry
+expect_true "bare IPv4 accepted" test "$(parse_egress_deny_entry "192.168.7.11")" = "192.168.7.11 all -"
+expect_true "IPv4:all accepted" test "$(parse_egress_deny_entry "192.168.7.11:all")" = "192.168.7.11 all -"
+expect_true "CIDR accepted" test "$(parse_egress_deny_entry "169.254.0.0/16")" = "169.254.0.0/16 all -"
+expect_true "CIDR/0 accepted" test "$(parse_egress_deny_entry "0.0.0.0/0:all")" = "0.0.0.0/0 all -"
+expect_true "CIDR/32:port accepted" test "$(parse_egress_deny_entry "10.171.0.9/32:6000")" = "10.171.0.9/32 both 6000"
+expect_true "IPv4:port accepted" test "$(parse_egress_deny_entry "10.171.0.9:6000")" = "10.171.0.9 both 6000"
+expect_true "IPv4:tcp:port accepted" test "$(parse_egress_deny_entry "10.171.0.9:tcp:5434")" = "10.171.0.9 tcp 5434"
+expect_true "IPv4:udp:port accepted" test "$(parse_egress_deny_entry "10.171.0.9:udp:53")" = "10.171.0.9 udp 53"
+expect_false "empty entry rejected" parse_egress_deny_entry ""
+expect_false "hostname rejected" parse_egress_deny_entry "registry:6000"
+expect_false "trailing colon rejected" parse_egress_deny_entry "10.171.0.9:"
+expect_false "leading colon rejected" parse_egress_deny_entry ":6000"
+expect_false "bad octet rejected" parse_egress_deny_entry "10.171.0.256:6000"
+expect_false "octal octet rejected" parse_egress_deny_entry "10.171.00.9:6000"
+expect_false "bad CIDR prefix rejected" parse_egress_deny_entry "10.171.0.0/33"
+expect_false "port 0 rejected" parse_egress_deny_entry "10.171.0.9:0"
+expect_false "port 65536 rejected" parse_egress_deny_entry "10.171.0.9:65536"
+expect_false "leading zero port rejected" parse_egress_deny_entry "10.171.0.9:080"
+expect_false "unknown proto rejected" parse_egress_deny_entry "10.171.0.9:icmp:80"
+expect_false "too many colons rejected" parse_egress_deny_entry "10.171.0.9:tcp:80:90"
+
 if ((failures > 0)); then
   printf '%d lib.sh test(s) failed\n' "$failures" >&2
   exit 1
