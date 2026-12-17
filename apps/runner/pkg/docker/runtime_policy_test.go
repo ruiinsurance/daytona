@@ -667,37 +667,37 @@ func TestSysboxServiceHealthMarksHardenedRunner(t *testing.T) {
 }
 
 func TestSandboxPidsLimitConfig(t *testing.T) {
-	root := t.TempDir()
+	requireTestRunnerConfig(t)
+	root := trustedTempRoot(t)
 	sandboxDto := hardenedSandboxDTO(t, root)
-	img := &image.InspectResponse{}
 
 	// Enabled with limit 4000
-	client := newPolicyTestDockerClient(newFakeSysboxDockerAPI(healthySysboxInfo()), SysboxRuntime, nil)
-	client.sandboxPidsLimit = 4000
-	_, hostCfg, _, err := client.getContainerConfigs(sandboxDto, img, nil, nil)
+	d := newPolicyTestDockerClient(newFakeSysboxDockerAPI(healthySysboxInfo()), SysboxRuntime, nil)
+	d.sandboxPidsLimit = 4000
+	hostCfg, err := d.getContainerHostConfig(sandboxDto, nil, nil)
 	if err != nil {
-		t.Fatalf("getContainerConfigs() unexpected error: %v", err)
+		t.Fatalf("getContainerHostConfig() unexpected error: %v", err)
 	}
 	if hostCfg.Resources.PidsLimit == nil || *hostCfg.Resources.PidsLimit != 4000 {
 		t.Fatalf("PidsLimit = %v, want 4000", hostCfg.Resources.PidsLimit)
 	}
 
 	// Unset (0) leaves PidsLimit nil (preserves default runner behavior)
-	client.sandboxPidsLimit = 0
-	_, hostCfg, _, err = client.getContainerConfigs(sandboxDto, img, nil, nil)
+	d.sandboxPidsLimit = 0
+	hostCfg, err = d.getContainerHostConfig(sandboxDto, nil, nil)
 	if err != nil {
-		t.Fatalf("getContainerConfigs() unexpected error: %v", err)
+		t.Fatalf("getContainerHostConfig() unexpected error: %v", err)
 	}
 	if hostCfg.Resources.PidsLimit != nil {
 		t.Fatalf("PidsLimit = %v, want nil when unset", *hostCfg.Resources.PidsLimit)
 	}
 
 	// Disabled resource limits leaves PidsLimit nil
-	client.sandboxPidsLimit = 4000
-	client.resourceLimitsDisabled = true
-	_, hostCfg, _, err = client.getContainerConfigs(sandboxDto, img, nil, nil)
+	d.sandboxPidsLimit = 4000
+	d.resourceLimitsDisabled = true
+	hostCfg, err = d.getContainerHostConfig(sandboxDto, nil, nil)
 	if err != nil {
-		t.Fatalf("getContainerConfigs() unexpected error: %v", err)
+		t.Fatalf("getContainerHostConfig() unexpected error: %v", err)
 	}
 	if hostCfg.Resources.PidsLimit != nil {
 		t.Fatalf("PidsLimit = %v, want nil when resource limits disabled", *hostCfg.Resources.PidsLimit)
